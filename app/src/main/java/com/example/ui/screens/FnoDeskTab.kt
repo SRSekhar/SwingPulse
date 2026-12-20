@@ -92,7 +92,11 @@ fun FnoDeskTab(
         ) {
             item {
                 GlassCard(borderColor = if (errorMessage != null) CrimsonRisk.copy(alpha = 0.5f) else BorderHairline) {
-                    Text("F&O Positioning", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Text(
+                        if (errorMessage != null && !isLoading) "F&O Data Unavailable" else "F&O Positioning",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (errorMessage != null && !isLoading) CrimsonRisk else TextPrimary
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     if (isLoading) {
                         Row(
@@ -140,6 +144,11 @@ fun FnoDeskTab(
     var selectedSymbol by remember(market, snapshots) { mutableStateOf(snapshots.first().symbol) }
     val snap = snapshots.firstOrNull { it.symbol == selectedSymbol } ?: snapshots.first()
     val atmRow = remember(snap) { snap.strikes.firstOrNull { it.isAtm } ?: snap.strikes[snap.strikes.size / 2] }
+    val isStale = remember(snap.fetchedAtMillis, snap.isLiveData) {
+        snap.isLiveData && snap.fetchedAtMillis > 0L &&
+            (System.currentTimeMillis() - snap.fetchedAtMillis) > 5L * 60L * 1000L
+    }
+    val showLiveGreen = snap.isLiveData && !isStale && errorMessage == null
 
     var strategy by remember { mutableStateOf(FnoStrategy.BUY_CALL) }
     var lotsText by remember { mutableStateOf("1") }
@@ -185,16 +194,20 @@ fun FnoDeskTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!errorMessage.isNullOrBlank()) {
+        if (!errorMessage.isNullOrBlank() || isStale) {
             item {
+                val bannerText = when {
+                    !errorMessage.isNullOrBlank() -> errorMessage
+                    else -> "Snapshot is over 5 min old — tap refresh (↻) to avoid acting on stale option premiums during market hours."
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = AmberCaution.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+                    color = CrimsonDim.copy(alpha = 0.28f),
+                    border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().testTag("fno_stale_or_error_banner")
                 ) {
                     Text(
-                        errorMessage,
+                        bannerText,
                         style = MaterialTheme.typography.bodySmall,
                         color = AmberCaution,
                         modifier = Modifier.padding(10.dp)
@@ -228,13 +241,16 @@ fun FnoDeskTab(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (snap.isLiveData) EmeraldDim else SurfaceElevated,
-                            border = BorderStroke(1.dp, if (snap.isLiveData) EmeraldPrimary.copy(alpha = 0.55f) else BorderHairline)
+                            color = if (showLiveGreen) EmeraldDim else SurfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (showLiveGreen) EmeraldPrimary.copy(alpha = 0.55f) else AmberCaution.copy(alpha = 0.55f)
+                            )
                         ) {
                             Text(
-                                snap.asOfLabel,
+                                if (isStale) "STALE • ${snap.asOfLabel.removePrefix("LIVE NSE • ").removePrefix("FYERS LIVE • ")}" else snap.asOfLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (snap.isLiveData) EmeraldBright else AmberCaution,
+                                color = if (showLiveGreen) EmeraldBright else AmberCaution,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }

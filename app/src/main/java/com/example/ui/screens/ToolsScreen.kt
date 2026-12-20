@@ -87,6 +87,7 @@ enum class ToolsSubTab(val label: String) {
     CALC("Risk Calc"),
     FNO("F&O"),
     BACKTEST("Backtest"),
+    SCORECARD("Scorecard"),
     COMPARE("Compare"),
     JOURNAL("Journal"),
     SETTINGS("Settings")
@@ -130,7 +131,12 @@ fun ToolsScreen(
     onDeletePriceAlert: (String) -> Unit = {},
     onCheckPriceAlertsNow: () -> Unit = {},
     onSetSignalRetentionCap: (Int) -> Unit = {},
-    onPruneReadSignalsNow: () -> Unit = {}
+    onPruneReadSignalsNow: () -> Unit = {},
+    scorecardSummary: com.example.data.local.SignalScorecardEngine.ScorecardSummary =
+        com.example.data.local.SignalScorecardEngine.compute(emptyList(), 0L, emptyMap()),
+    trackedSignals: List<com.example.data.model.TrackedSignalEntity> = emptyList(),
+    isGradingSignals: Boolean = false,
+    onGradeSignalsNow: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // Institutional Segmented Sub-tab Pill Strip
@@ -192,6 +198,14 @@ fun ToolsScreen(
                 onChangeBacktest = onChangeBacktest,
                 onRefresh = onRefreshBacktest,
                 onEnsureLoaded = onEnsureBacktestLoaded
+            )
+            ToolsSubTab.SCORECARD -> ScorecardTab(
+                scorecard = scorecardSummary,
+                trackedSignals = trackedSignals,
+                lastGradedLabel = preferences.lastGradedSyncLabel,
+                isGrading = isGradingSignals,
+                currencySymbol = preferences.riskProfile.currencySymbol,
+                onGradeNow = onGradeSignalsNow
             )
             ToolsSubTab.COMPARE -> ComparatorTab(market, compareLeftSymbol, compareRightSymbol, onSelectCompare)
             ToolsSubTab.JOURNAL -> JournalTab(preferences.riskProfile.currencySymbol, journalTrades, onAddTrade, onCloseTrade, onDeleteTrade)

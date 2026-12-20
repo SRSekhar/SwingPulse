@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.RiskProfile
@@ -33,6 +34,8 @@ data class AppPreferences(
     val autoGenerateFnoSignals: Boolean = false,
     val signalRetentionCap: Int = 200, // 0 = unlimited
     val lastAutonomousSyncLabel: String = "Idle",
+    val trackingStartedAtMillis: Long = 0L, // stamped on first logged live signal; never moved forward
+    val lastGradedSyncLabel: String = "Not graded yet",
     val alertOnPass: Boolean = true,
     val alertOnCaution: Boolean = true,
     val alertOnReject: Boolean = false,
@@ -62,6 +65,8 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_GEN_FNO_SIGNALS = booleanPreferencesKey("auto_gen_fno_signals_v1")
         val SIGNAL_RETENTION_CAP = intPreferencesKey("signal_retention_cap_v1")
         val LAST_AUTO_SYNC_LABEL = stringPreferencesKey("last_auto_sync_label_v1")
+        val TRACKING_STARTED_AT = longPreferencesKey("live_tracking_started_at_v1")
+        val LAST_GRADED_LABEL = stringPreferencesKey("live_tracking_last_graded_v1")
         val ALERT_PASS = booleanPreferencesKey("alert_pass")
         val ALERT_CAUTION = booleanPreferencesKey("alert_caution")
         val ALERT_REJECT = booleanPreferencesKey("alert_reject")
@@ -95,6 +100,8 @@ class PreferencesRepository(private val context: Context) {
             autoGenerateFnoSignals = p[Keys.AUTO_GEN_FNO_SIGNALS] ?: false,
             signalRetentionCap = p[Keys.SIGNAL_RETENTION_CAP] ?: 200,
             lastAutonomousSyncLabel = p[Keys.LAST_AUTO_SYNC_LABEL] ?: "Idle",
+            trackingStartedAtMillis = p[Keys.TRACKING_STARTED_AT] ?: 0L,
+            lastGradedSyncLabel = p[Keys.LAST_GRADED_LABEL] ?: "Not graded yet",
             alertOnPass = p[Keys.ALERT_PASS] ?: true,
             alertOnCaution = p[Keys.ALERT_CAUTION] ?: true,
             alertOnReject = p[Keys.ALERT_REJECT] ?: false,
@@ -175,6 +182,21 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setLastAutonomousSyncLabel(label: String) {
         context.dataStore.edit { it[Keys.LAST_AUTO_SYNC_LABEL] = label.take(120) }
+    }
+
+    /** Records the start of live signal tracking. Never overwrites with a later timestamp. */
+    suspend fun ensureTrackingStarted(timestampMillis: Long) {
+        if (timestampMillis <= 0L) return
+        context.dataStore.edit { p ->
+            val current = p[Keys.TRACKING_STARTED_AT] ?: 0L
+            if (current <= 0L || timestampMillis < current) {
+                p[Keys.TRACKING_STARTED_AT] = timestampMillis
+            }
+        }
+    }
+
+    suspend fun setLastGradedSyncLabel(label: String) {
+        context.dataStore.edit { it[Keys.LAST_GRADED_LABEL] = label.take(120) }
     }
 
     suspend fun saveAlertRules(onPass: Boolean, onCaution: Boolean, onReject: Boolean) {

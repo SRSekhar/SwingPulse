@@ -141,6 +141,9 @@ fun SwingPulseApp(
     val isFnoLoading by viewModel.isFnoLoading.collectAsStateWithLifecycle()
     val fnoError by viewModel.fnoError.collectAsStateWithLifecycle()
     val journalTrades by viewModel.journalTrades.collectAsStateWithLifecycle()
+    val trackedSignals by viewModel.trackedSignals.collectAsStateWithLifecycle()
+    val scorecardSummary by viewModel.scorecardSummary.collectAsStateWithLifecycle()
+    val isGradingSignals by viewModel.isGradingSignals.collectAsStateWithLifecycle()
     val userMessage by viewModel.userMessage.collectAsStateWithLifecycle()
 
     var currentTab by remember {
@@ -390,6 +393,11 @@ fun SwingPulseApp(
                                 viewModel.prefillRiskCalculatorFromSignal(signal)
                                 toolsSubTab = ToolsSubTab.CALC
                                 currentTab = AppTab.TOOLS
+                            },
+                            edgeDecayAlerts = scorecardSummary.edgeDecayAlerts,
+                            onOpenScorecard = {
+                                toolsSubTab = ToolsSubTab.SCORECARD
+                                currentTab = AppTab.TOOLS
                             }
                         )
 
@@ -430,7 +438,11 @@ fun SwingPulseApp(
                             onDeletePriceAlert = viewModel::deletePriceAlert,
                             onCheckPriceAlertsNow = viewModel::checkPriceAlertsNow,
                             onSetSignalRetentionCap = viewModel::setSignalRetentionCap,
-                            onPruneReadSignalsNow = viewModel::pruneOldReadSignalsNow
+                            onPruneReadSignalsNow = viewModel::pruneOldReadSignalsNow,
+                            scorecardSummary = scorecardSummary,
+                            trackedSignals = trackedSignals,
+                            isGradingSignals = isGradingSignals,
+                            onGradeSignalsNow = viewModel::gradeTrackedSignalsNow
                         )
                     }
                     }

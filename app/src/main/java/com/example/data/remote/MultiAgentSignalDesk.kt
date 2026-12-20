@@ -334,11 +334,12 @@ object MultiAgentSignalDesk {
                 AuditVerdict.REJECT -> prefs.alertOnReject
             }
 
+            val generatedAt = System.currentTimeMillis()
             val entity = TelegramSignalEntity(
                 telegramUpdateId = telegramUpdateId,
                 sourceChat = if (attachment != null) "$sourceChat • ${attachment.fileName}" else sourceChat,
                 rawMessage = combinedRaw.take(3500),
-                receivedAtMillis = System.currentTimeMillis(),
+                receivedAtMillis = generatedAt,
                 symbol = finalSymbol,
                 direction = finalDir,
                 entryPrice = finalEntry,
@@ -360,9 +361,26 @@ object MultiAgentSignalDesk {
                 alertSent = shouldAlert
             )
 
-            signalDao.insertSignal(entity)
+            val insertedId = signalDao.insertSignal(entity)
+            LiveSignalGrader.recordTelegramSignal(
+                context = context,
+                symbol = finalSymbol,
+                direction = finalDir,
+                entryPrice = finalEntry,
+                stopLoss = finalSl,
+                target1 = finalTp1,
+                target2 = finalTp2,
+                verdict = finalVerdict.name,
+                auditScore = finalScore,
+                sourceChat = entity.sourceChat,
+                market = targetMarket,
+                reasoning = "$fullSummary | $fullAlignment",
+                generatedAtMillis = generatedAt,
+                telegramUpdateId = telegramUpdateId,
+                telegramSignalId = insertedId
+            )
             if (shouldAlert) {
-                SignalAlertNotifier.sendSignalAlert(context, entity, prefs.riskProfile.currencySymbol)
+                SignalAlertNotifier.sendSignalAlert(context, entity.copy(id = insertedId), prefs.riskProfile.currencySymbol)
             }
             savedCount++
         }

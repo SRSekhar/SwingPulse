@@ -20,12 +20,15 @@ import com.example.data.model.SectorRrgPoint
 import com.example.data.model.StockItem
 import com.example.data.model.TelegramMetaEntity
 import com.example.data.model.TelegramSignalEntity
+import com.example.data.model.TrackedSignalEntity
 import com.example.data.model.TradeJournalEntity
 import com.example.data.model.WatchlistEntity
+import com.example.data.local.SignalScorecardEngine
 import com.example.data.remote.AiRepository
 import com.example.data.remote.AppSignalGenerator
 import com.example.data.remote.AttachmentPayload
 import com.example.data.remote.AutonomousTelegramJobService
+import com.example.data.remote.LiveSignalGrader
 import com.example.data.remote.MultiAgentSignalDesk
 import com.example.data.remote.SignalAlertNotifier
 import com.example.data.remote.SignalParser
@@ -72,6 +75,7 @@ data class RiskCalcPrefill(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     private val signalDao = db.signalDao()
+    private val trackedSignalDao = db.trackedSignalDao()
     private val watchlistDao = db.watchlistDao()
     private val journalDao = db.journalDao()
     private val metaDao = db.telegramMetaDao()
@@ -292,6 +296,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Trade Journal
     val journalTrades: StateFlow<List<TradeJournalEntity>> = journalDao.observeAllTrades()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // Live Signal Tracking & 6-Month Scorecard
+    val trackedSignals: StateFlow<List<TrackedSignalEntity>> = trackedSignalDao.observeAllTrackedSignals()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _isGradingSignals = MutableStateFlow(false)
+    val isGradingSignals: StateFlow<Boolean> = _isGradingSignals.asStateFlow()
+
+    val scorecardSummary: StateFlow<SignalScorecardEngine.ScorecardSummary> = combine(
+        trackedSignals,
+        preferences,
+        backtestComparisons
+    ) { tracked, prefs, btList ->
+        val btMap = btList.associateBy { it.strategyName }
+        SignalScorecardEngine.compute(
+            signals = tracked,
+            trackingStartedAtMillis = prefs.trackingStartedAtMillis,
+            historicalByStrategy = btMap
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        SignalScorecardEngine.compute(emptyList(), 0L, emptyMap())
+    )
 
     // Global transient toast/banner feedback
     private val _userMessage = MutableStateFlow<String?>(null)
@@ -577,7 +605,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLiveOptionChains(forceRefresh: Boolean = false) {
         val market = _selectedMarket.value
-        if (!forceRefresh && lastFnoMarketLoaded == market && _fnoSnapshots.value.isNotEmpty()) return
+        val existing = _fnoSnapshots.value
+        val newestMs = existing.maxOfOrNull { it.fetchedAtMillis } ?: 0L
+        val isFresh = newestMs > 0L && (System.currentTimeMillis() - newestMs) < 5L * 60L * 1000L
+        if (!forceRefresh && lastFnoMarketLoaded == market && existing.isNotEmpty() && isFresh) return
         if (_isFnoLoading.value) return
 
         viewModelScope.launch {
@@ -596,16 +627,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _fnoSnapshots.value = loaded
                 lastFnoMarketLoaded = if (loaded.isNotEmpty()) market else null
                 _fnoError.value = when {
-                    loaded.isEmpty() -> errors.firstOrNull()
-                        ?: "Live option chain unavailable for ${market.label}."
-                    errors.isNotEmpty() -> "Partial live chain (${loaded.size}/${symbols.size}): ${errors.first()}"
+                    loaded.isEmpty() -> "F&O data unavailable — ${errors.firstOrNull() ?: "No live option chain for ${market.label}."}"
+                    errors.isNotEmpty() -> "F&O data partially unavailable (${loaded.size}/${symbols.size}): ${errors.first()}"
                     else -> null
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _fnoSnapshots.value = emptyList()
-                _fnoError.value = "Option chain request failed (${e.javaClass.simpleName})."
+                _fnoError.value = "F&O data unavailable — request failed (${e.javaClass.simpleName})."
             } finally {
                 _isFnoLoading.value = false
             }
@@ -872,6 +902,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun gradeTrackedSignalsNow() {
+        if (_isGradingSignals.value) return
+        viewModelScope.launch {
+            _isGradingSignals.value = true
+            try {
+                val report = LiveSignalGrader.gradePendingSignals(getApplication())
+                val msg = when {
+                    report.pendingChecked == 0 -> "No open pending signals to grade right now."
+                    report.newlyGraded > 0 -> "Graded ${report.newlyGraded} signal(s) • ${report.stillPending} still pending (${report.dataGaps} gap)"
+                    !report.fetchErrorNote.isNullOrBlank() -> "Checked ${report.pendingChecked} open signal(s) — ${report.fetchErrorNote}"
+                    else -> "Checked ${report.pendingChecked} open signal(s) — all still within holding window."
+                }
+                postMessage(msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Signal grading failed: ${e.javaClass.simpleName}")
+                postMessage("Live grading failed (${e.javaClass.simpleName}). Will retry automatically.")
+            } finally {
+                _isGradingSignals.value = false
+            }
+        }
+    }
+
     fun generateFnoSignalsNow() {
         viewModelScope.launch {
             _isAuditingSignal.value = true
@@ -1134,11 +1188,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AuditVerdict.REJECT -> prefs.alertOnReject
             }
 
+            val generatedAt = System.currentTimeMillis()
             val draftEntity = TelegramSignalEntity(
                 telegramUpdateId = telegramUpdateId,
                 sourceChat = sourceChat,
                 rawMessage = rawMessage,
-                receivedAtMillis = System.currentTimeMillis(),
+                receivedAtMillis = generatedAt,
                 symbol = finalSymbol,
                 direction = finalDir,
                 entryPrice = finalEntry,
@@ -1160,6 +1215,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alertSent = false
             )
             val insertedId = signalDao.insertSignal(draftEntity)
+            LiveSignalGrader.recordTelegramSignal(
+                context = getApplication(),
+                symbol = finalSymbol,
+                direction = finalDir,
+                entryPrice = finalEntry,
+                stopLoss = finalSl,
+                target1 = finalTp1,
+                target2 = finalTp2,
+                verdict = finalVerdict.name,
+                auditScore = finalScore,
+                sourceChat = sourceChat,
+                market = matchedStock?.market ?: _selectedMarket.value,
+                reasoning = "$finalSummary | $finalAlignment",
+                generatedAtMillis = generatedAt,
+                telegramUpdateId = telegramUpdateId,
+                telegramSignalId = insertedId
+            )
 
             if (shouldAlert) {
                 SignalAlertNotifier.sendSignalAlert(

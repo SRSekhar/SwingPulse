@@ -9,8 +9,11 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.TelegramMetaEntity
 import com.example.data.model.TelegramSignalEntity
+import com.example.data.model.TrackedSignalEntity
 import com.example.data.model.TradeJournalEntity
 import com.example.data.model.WatchlistEntity
 import kotlinx.coroutines.flow.Flow
@@ -44,6 +47,27 @@ interface SignalDao {
 
     @Query("DELETE FROM telegram_signals")
     suspend fun clearAll()
+}
+
+@Dao
+interface TrackedSignalDao {
+    @Query("SELECT * FROM tracked_signals ORDER BY generatedAtMillis DESC")
+    fun observeAllTrackedSignals(): Flow<List<TrackedSignalEntity>>
+
+    @Query("SELECT * FROM tracked_signals WHERE outcome = 'PENDING' ORDER BY generatedAtMillis ASC")
+    suspend fun getPendingSignals(): List<TrackedSignalEntity>
+
+    @Query("SELECT MIN(generatedAtMillis) FROM tracked_signals")
+    suspend fun getEarliestTrackedTimestamp(): Long?
+
+    @Query("SELECT COUNT(*) FROM tracked_signals")
+    suspend fun getTotalCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTrackedSignal(signal: TrackedSignalEntity): Long
+
+    @Update
+    suspend fun updateTrackedSignal(signal: TrackedSignalEntity)
 }
 
 @Dao
@@ -87,18 +111,63 @@ interface TelegramMetaDao {
         TelegramSignalEntity::class,
         WatchlistEntity::class,
         TradeJournalEntity::class,
-        TelegramMetaEntity::class
+        TelegramMetaEntity::class,
+        TrackedSignalEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun signalDao(): SignalDao
+    abstract fun trackedSignalDao(): TrackedSignalDao
     abstract fun watchlistDao(): WatchlistDao
     abstract fun journalDao(): JournalDao
     abstract fun telegramMetaDao(): TelegramMetaDao
 
     companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tracked_signals` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `signalKey` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `sourceLabel` TEXT NOT NULL,
+                        `market` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `underlyingSymbol` TEXT NOT NULL,
+                        `isOptionContract` INTEGER NOT NULL DEFAULT 0,
+                        `strategy` TEXT NOT NULL,
+                        `direction` TEXT NOT NULL,
+                        `entryPrice` REAL NOT NULL,
+                        `stopLoss` REAL NOT NULL,
+                        `target1` REAL NOT NULL,
+                        `target2` REAL NOT NULL,
+                        `verdict` TEXT NOT NULL,
+                        `auditScore` INTEGER NOT NULL,
+                        `generatedAtMillis` INTEGER NOT NULL,
+                        `indicatorSnapshot` TEXT NOT NULL,
+                        `maxHoldDays` INTEGER NOT NULL DEFAULT 45,
+                        `useEma50Trail` INTEGER NOT NULL DEFAULT 0,
+                        `outcome` TEXT NOT NULL DEFAULT 'PENDING',
+                        `reasonCode` TEXT NOT NULL DEFAULT 'PENDING',
+                        `exitPrice` REAL,
+                        `rMultiple` REAL,
+                        `daysHeld` INTEGER,
+                        `gradedAtMillis` INTEGER,
+                        `gradeNote` TEXT NOT NULL DEFAULT '',
+                        `telegramSignalId` INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_tracked_signals_signalKey` ON `tracked_signals` (`signalKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracked_signals_strategy` ON `tracked_signals` (`strategy`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracked_signals_outcome` ON `tracked_signals` (`outcome`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracked_signals_generatedAtMillis` ON `tracked_signals` (`generatedAtMillis`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -108,7 +177,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "swingpulse.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

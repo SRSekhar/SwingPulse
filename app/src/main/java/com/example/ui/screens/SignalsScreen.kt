@@ -137,7 +137,9 @@ fun SignalsScreen(
     selectedMarket: MarketUniverse = MarketUniverse.NSE,
     onAnalyzeFileUri: (Uri) -> Unit = {},
     journalTrades: List<TradeJournalEntity> = emptyList(),
-    onSendToRiskCalc: (TelegramSignalEntity) -> Unit = {}
+    onSendToRiskCalc: (TelegramSignalEntity) -> Unit = {},
+    edgeDecayAlerts: List<com.example.data.local.SignalScorecardEngine.EdgeDecayAlert> = emptyList(),
+    onOpenScorecard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val portfolioHeat = remember(journalTrades, preferences.riskProfile) {
@@ -201,6 +203,38 @@ fun SignalsScreen(
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("telegram_settings_shortcut")) {
                         Icon(Icons.Rounded.Settings, "Telegram Settings", tint = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Edge-decay warning banner (prevents decayed strategies from firing silently)
+        if (edgeDecayAlerts.isNotEmpty()) {
+            item {
+                GlassCard(
+                    borderColor = CrimsonRisk.copy(alpha = 0.6f),
+                    modifier = Modifier.clickable { onOpenScorecard() }.testTag("signals_edge_decay_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = CrimsonRisk)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Edge Decay Detected (${edgeDecayAlerts.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = CrimsonRisk,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                edgeDecayAlerts.first().let { "${it.strategy}: ${it.message}" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary
+                            )
+                        }
+                        Text("View", style = MaterialTheme.typography.labelSmall, color = CyanSecondary)
                     }
                 }
             }

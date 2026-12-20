@@ -273,6 +273,25 @@ class SwingPulseUiTest {
     }
 
     @Test
+    fun `FnoDeskTab shows visible F&O Data Unavailable state when live chain fails`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                com.example.ui.screens.FnoDeskTab(
+                    market = MarketUniverse.NSE,
+                    profile = com.example.data.model.RiskProfile(),
+                    snapshots = emptyList(),
+                    isLoading = false,
+                    errorMessage = "F&O data unavailable — NSE blocked (HTTP 403)."
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("F&O Data Unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("F&O data unavailable — NSE blocked (HTTP 403).").assertIsDisplayed()
+        composeRule.onNodeWithTag("fno_retry_button").assertIsDisplayed()
+    }
+
+    @Test
     fun `RrgScreen switches cleanly from Sectors to Themes`() {
         composeRule.setContent {
             SwingPulseTheme {
@@ -294,5 +313,51 @@ class SwingPulseUiTest {
         composeRule.onNodeWithTag("rrg_tail_2w").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tap any bubble to inspect its 2-week rotation trail & quadrant persistence").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ScorecardTab displays locked 6-month order gate, reason codes, and pending signal`() {
+        val now = 1_735_689_600_000L
+        val tracked = listOf(
+            com.example.data.model.TrackedSignalEntity(
+                id = 1L,
+                signalKey = "STOCK:HAL:1",
+                sourceType = "STOCK_GEN",
+                sourceLabel = "SwingPulse Desk • LIVE",
+                market = "NSE",
+                symbol = "HAL",
+                underlyingSymbol = "HAL",
+                strategy = "VCP Breakout",
+                direction = "LONG",
+                entryPrice = 4500.0,
+                stopLoss = 4300.0,
+                target1 = 5000.0,
+                target2 = 5200.0,
+                verdict = "PASS",
+                auditScore = 84,
+                generatedAtMillis = now,
+                indicatorSnapshot = "RS=92; EMA20=4480"
+            )
+        )
+        val summary = com.example.data.local.SignalScorecardEngine.compute(tracked, now, emptyMap(), now + 10L * 86_400_000L)
+        composeRule.setContent {
+            SwingPulseTheme {
+                com.example.ui.screens.ScorecardTab(
+                    scorecard = summary,
+                    trackedSignals = tracked,
+                    lastGradedLabel = "Graded 12:00 • 0 closed, 1 pending",
+                    isGrading = false,
+                    currencySymbol = "₹",
+                    onGradeNow = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Live Signal Scorecard").assertIsDisplayed()
+        composeRule.onNodeWithText("6-Month Order Gate: LOCKED").assertIsDisplayed()
+        composeRule.onNodeWithText("HARD BLOCKED").assertIsDisplayed()
+        composeRule.onNodeWithTag("scorecard_grade_now_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("scorecard_list").performScrollToNode(hasText("HAL • LONG"))
+        composeRule.onNodeWithText("HAL • LONG").assertIsDisplayed()
     }
 }

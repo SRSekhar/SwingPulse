@@ -39,11 +39,16 @@ class AutonomousTelegramJobService : JobService() {
                     context = applicationContext,
                     useAi = true
                 )
+                val gradeReport = LiveSignalGrader.gradePendingSignals(applicationContext)
                 val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val status = if (!report.lastError.isNullOrBlank() && report.signalsCreated == 0) {
-                    "BG $timeStr • ${report.lastError.take(48)}"
-                } else {
-                    "BG $timeStr • ${report.agentTrace}"
+                val gradeBit = if (gradeReport.newlyGraded > 0) " • ${gradeReport.newlyGraded} graded" else ""
+                val status = when {
+                    !report.lastError.isNullOrBlank() && report.signalsCreated == 0 ->
+                        "BG $timeStr$gradeBit • ${report.lastError.take(56)}"
+                    !report.lastError.isNullOrBlank() ->
+                        "BG $timeStr • ${report.signalsCreated} sig$gradeBit | ${report.lastError.take(36)}"
+                    else ->
+                        "BG $timeStr • ${report.agentTrace}$gradeBit"
                 }
                 PreferencesRepository(applicationContext).setLastAutonomousSyncLabel(status)
             } catch (e: CancellationException) {

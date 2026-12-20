@@ -46,7 +46,8 @@ data class FnoSnapshot(
     val strikes: List<OptionStrikeRow>,
     val asOfLabel: String = "EOD SNAPSHOT",
     val isLiveData: Boolean = false,
-    val atmIvPct: Double? = null
+    val atmIvPct: Double? = null,
+    val fetchedAtMillis: Long = 0L
 )
 
 data class FnoPayoffPoint(

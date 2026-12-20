@@ -233,7 +233,8 @@ class FyersMarketDataProvider(
                     strikes = strikeRows,
                     asOfLabel = "FYERS LIVE • ${timeFmt.format(Date())}",
                     isLiveData = true,
-                    atmIvPct = if (atmIv > 0.0) atmIv else null
+                    atmIvPct = if (atmIv > 0.0) atmIv else null,
+                    fetchedAtMillis = System.currentTimeMillis()
                 )
             } catch (_: Exception) {
                 null

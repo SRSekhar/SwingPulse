@@ -262,11 +262,12 @@ object AppSignalGenerator {
                 AuditVerdict.REJECT -> prefs.alertOnReject
             }
 
+            val generatedAt = System.currentTimeMillis()
             val entity = TelegramSignalEntity(
                 telegramUpdateId = 0L,
                 sourceChat = c.sourceLabel,
                 rawMessage = c.planChecklist,
-                receivedAtMillis = System.currentTimeMillis(),
+                receivedAtMillis = generatedAt,
                 symbol = c.stock.symbol,
                 direction = "LONG",
                 entryPrice = c.entryPrice,
@@ -288,9 +289,16 @@ object AppSignalGenerator {
                 alertSent = shouldAlert
             )
 
-            signalDao.insertSignal(entity)
+            val insertedId = signalDao.insertSignal(entity)
+            LiveSignalGrader.recordStockSignal(
+                context = context,
+                candidate = c,
+                market = market,
+                generatedAtMillis = generatedAt,
+                telegramSignalId = insertedId
+            )
             if (shouldAlert) {
-                SignalAlertNotifier.sendSignalAlert(context, entity, market.currencySymbol)
+                SignalAlertNotifier.sendSignalAlert(context, entity.copy(id = insertedId), market.currencySymbol)
             }
             saved++
         }
