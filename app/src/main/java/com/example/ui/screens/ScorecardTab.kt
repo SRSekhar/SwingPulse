@@ -96,10 +96,13 @@ fun ScorecardTab(
         }
     }
 
-    val bestStrategyGate = remember(scorecard) {
-        scorecard.byStrategy.firstOrNull { it.gateStatus.isUnlocked }?.gateStatus
-            ?: scorecard.byStrategy.maxByOrNull { it.gradedCount }?.gateStatus
-            ?: scorecard.overall.gateStatus
+    val bestStrategyCard = remember(scorecard) {
+        scorecard.byStrategy.firstOrNull { it.gateStatus.isUnlocked }
+            ?: scorecard.byStrategy
+                .filterNot { it.isStalledOnFyersOptionData }
+                .maxByOrNull { it.gradedCount }
+            ?: scorecard.byStrategy.firstOrNull()
+            ?: scorecard.overall
     }
 
     LazyColumn(
@@ -153,7 +156,10 @@ fun ScorecardTab(
 
         // Hard 6-Month Order-Placement Gate Card
         item {
-            OrderGateCard(gate = bestStrategyGate, anyStrategyUnlocked = scorecard.byStrategy.any { it.gateStatus.isUnlocked })
+            OrderGateCard(
+                bestCard = bestStrategyCard,
+                scorecard = scorecard
+            )
         }
 
         // Active Edge-Decay Alerts Banner
@@ -322,11 +328,19 @@ fun ScorecardTab(
 
 @Composable
 private fun OrderGateCard(
-    gate: OrderPlacementGate.GateStatus,
-    anyStrategyUnlocked: Boolean
+    bestCard: SignalScorecardEngine.StrategyScorecard,
+    scorecard: SignalScorecardEngine.ScorecardSummary
 ) {
-    val unlocked = anyStrategyUnlocked || gate.isUnlocked
-    val accent = if (unlocked) EmeraldBright else AmberCaution
+    val gate = bestCard.gateStatus
+    val unlocked = scorecard.byStrategy.any { it.gateStatus.isUnlocked } || gate.isUnlocked
+    val allStalledOnFyers = scorecard.byStrategy.isNotEmpty() &&
+        scorecard.progressingStrategyCount == 0 &&
+        scorecard.stalledOnFyersStrategyCount > 0
+    val accent = when {
+        unlocked -> EmeraldBright
+        allStalledOnFyers -> CrimsonRisk
+        else -> AmberCaution
+    }
     GlassCard(
         borderColor = accent.copy(alpha = 0.55f),
         modifier = Modifier.testTag("order_gate_card")
@@ -348,13 +362,21 @@ private fun OrderGateCard(
                 )
                 Column {
                     Text(
-                        text = if (unlocked) "Order Gate Eligible" else "6-Month Order Gate: LOCKED",
+                        text = when {
+                            unlocked -> "Order Gate Eligible"
+                            allStalledOnFyers -> "6-Month Order Gate: STALLED"
+                            else -> "6-Month Order Gate: LOCKED"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = accent,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = gate.summaryLabel,
+                        text = if (allStalledOnFyers) {
+                            "Blocked on live option data — connect Fyers API v3"
+                        } else {
+                            gate.summaryLabel
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextPrimary
                     )
@@ -362,10 +384,18 @@ private fun OrderGateCard(
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (unlocked) EmeraldDim else AmberCaution.copy(alpha = 0.18f)
+                color = when {
+                    unlocked -> EmeraldDim
+                    allStalledOnFyers -> CrimsonDim
+                    else -> AmberCaution.copy(alpha = 0.18f)
+                }
             ) {
                 Text(
-                    text = if (unlocked) "UNLOCKED" else "HARD BLOCKED",
+                    text = when {
+                        unlocked -> "UNLOCKED"
+                        allStalledOnFyers -> "FYERS NEEDED"
+                        else -> "HARD BLOCKED"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
                     fontWeight = FontWeight.Bold,
@@ -373,25 +403,88 @@ private fun OrderGateCard(
                 )
             }
         }
+        if (scorecard.byStrategy.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        (if (scorecard.progressingStrategyCount > 0) EmeraldBright else TextMuted).copy(alpha = 0.45f)
+                    )
+                ) {
+                    Text(
+                        text = "Progressing: ${scorecard.progressingStrategyCount}",
+                        style = MonoNumberStyle.copy(fontSize = 11.sp),
+                        color = if (scorecard.progressingStrategyCount > 0) EmeraldBright else TextMuted,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                if (scorecard.stalledOnFyersStrategyCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = CrimsonDim,
+                        border = BorderStroke(1.dp, CrimsonRisk.copy(alpha = 0.5f)),
+                        modifier = Modifier.testTag("order_gate_stalled_summary_chip")
+                    ) {
+                        Text(
+                            text = "Stalled (Fyers): ${scorecard.stalledOnFyersStrategyCount}",
+                            style = MonoNumberStyle.copy(fontSize = 11.sp),
+                            color = CrimsonRisk,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
-        GateProgressBar(
-            label = "6-Month Window (${gate.daysElapsed}/${OrderPlacementGate.REQUIRED_TRACKING_DAYS} days)",
-            fraction = gate.timeProgressFraction,
-            color = CyanSecondary
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        GateProgressBar(
-            label = "Best Strategy Sample (${gate.gradedSignalsCount}/${OrderPlacementGate.REQUIRED_GRADED_SIGNALS_PER_STRATEGY} graded)",
-            fraction = gate.sampleProgressFraction,
-            color = EmeraldBright
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = gate.blockReason
-                ?: "Both 182-day window and 30 graded live signals satisfied. Review edge decay flags before enabling broker execution.",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextMuted
-        )
+        if (allStalledOnFyers) {
+            Text(
+                text = SignalScorecardEngine.FYERS_STALLED_MESSAGE,
+                style = MaterialTheme.typography.bodySmall,
+                color = CrimsonRisk,
+                modifier = Modifier.testTag("order_gate_fyers_blocked_message")
+            )
+            if (scorecard.stalledOnFyersStrategyNames.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Affected: ${scorecard.stalledOnFyersStrategyNames.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+            }
+        } else {
+            GateProgressBar(
+                label = "6-Month Window (${gate.daysElapsed}/${OrderPlacementGate.REQUIRED_TRACKING_DAYS} days)",
+                fraction = gate.timeProgressFraction,
+                color = CyanSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            GateProgressBar(
+                label = "Best Strategy Sample (${gate.gradedSignalsCount}/${OrderPlacementGate.REQUIRED_GRADED_SIGNALS_PER_STRATEGY} graded)",
+                fraction = gate.sampleProgressFraction,
+                color = EmeraldBright
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = gate.blockReason
+                    ?: "Both 182-day window and 30 graded live signals satisfied. Review edge decay flags before enabling broker execution.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+            )
+            if (scorecard.stalledOnFyersStrategyCount > 0) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Excluded from countdown (connect Fyers API v3): ${scorecard.stalledOnFyersStrategyNames.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberCaution
+                )
+            }
+        }
     }
 }
 
@@ -455,6 +548,7 @@ private fun ReasonBreakdownStrip(reasonCounts: Map<SignalReasonCode, Int>) {
 private fun StrategyScorecardRow(card: SignalScorecardEngine.StrategyScorecard) {
     val borderColor = when {
         card.edgeDecayAlert != null -> CrimsonRisk.copy(alpha = 0.65f)
+        card.isStalledOnFyersOptionData -> AmberCaution.copy(alpha = 0.6f)
         card.gateStatus.isUnlocked -> EmeraldPrimary.copy(alpha = 0.55f)
         else -> BorderHairline
     }
@@ -474,19 +568,55 @@ private fun StrategyScorecardRow(card: SignalScorecardEngine.StrategyScorecard) 
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (card.gateStatus.isUnlocked) EmeraldDim else SurfaceElevated
+                color = when {
+                    card.gateStatus.isUnlocked -> EmeraldDim
+                    card.isStalledOnFyersOptionData -> CrimsonDim
+                    else -> SurfaceElevated
+                }
             ) {
                 Text(
-                    text = if (card.gateStatus.isUnlocked) {
-                        "ELIGIBLE"
-                    } else {
-                        "${card.gradedCount}/${card.gateStatus.requiredSignals} • ${card.gateStatus.daysRemaining}d"
+                    text = when {
+                        card.gateStatus.isUnlocked -> "ELIGIBLE"
+                        card.isStalledOnFyersOptionData -> "FYERS REQUIRED"
+                        else -> "${card.gradedCount}/${card.gateStatus.requiredSignals} • ${card.gateStatus.daysRemaining}d"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (card.gateStatus.isUnlocked) EmeraldBright else AmberCaution,
+                    color = when {
+                        card.gateStatus.isUnlocked -> EmeraldBright
+                        card.isStalledOnFyersOptionData -> CrimsonRisk
+                        else -> AmberCaution
+                    },
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
+        }
+        if (card.isStalledOnFyersOptionData && card.stalledMessage != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = AmberCaution.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberCaution, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = card.stalledMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberCaution
+                    )
+                }
+            }
+        } else if (card.fyersBlockedGapCount > 0) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "${card.fyersBlockedGapCount} option signal(s) ungraded (Fyers option history unavailable).",
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberCaution
+            )
         }
         Spacer(modifier = Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

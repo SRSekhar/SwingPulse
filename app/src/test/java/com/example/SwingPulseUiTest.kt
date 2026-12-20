@@ -360,4 +360,52 @@ class SwingPulseUiTest {
         composeRule.onNodeWithTag("scorecard_list").performScrollToNode(hasText("HAL • LONG"))
         composeRule.onNodeWithText("HAL • LONG").assertIsDisplayed()
     }
+
+    @Test
+    fun `ScorecardTab shows Fyers stalled state instead of generic countdown when option history blocked`() {
+        val now = 1_735_689_600_000L
+        val stalled = listOf(
+            com.example.data.model.TrackedSignalEntity(
+                id = 2L,
+                signalKey = "FNO:NIFTY_24800_CE:1",
+                sourceType = "FNO_GEN",
+                sourceLabel = "SwingPulse F&O • LIVE",
+                market = "NSE",
+                symbol = "NIFTY 24800 CE",
+                underlyingSymbol = "NIFTY",
+                isOptionContract = true,
+                strategy = "F&O • Buy Call",
+                direction = "LONG",
+                entryPrice = 140.0,
+                stopLoss = 98.0,
+                target1 = 231.0,
+                target2 = 294.0,
+                verdict = "PASS",
+                auditScore = 78,
+                generatedAtMillis = now,
+                indicatorSnapshot = "PCR=1.18; IVR=29%",
+                outcome = com.example.data.model.SignalOutcome.DATA_GAP.name,
+                reasonCode = com.example.data.model.SignalReasonCode.DATA_GAP.name,
+                gradeNote = "Option premium history unavailable via Yahoo Finance — connect Fyers API v3 for option grading."
+            )
+        )
+        val summary = com.example.data.local.SignalScorecardEngine.compute(stalled, now, emptyMap(), now + 20L * 86_400_000L)
+        composeRule.setContent {
+            SwingPulseTheme {
+                com.example.ui.screens.ScorecardTab(
+                    scorecard = summary,
+                    trackedSignals = stalled,
+                    lastGradedLabel = "Graded 12:00 • 1 closed, 0 pending (1 gap)",
+                    isGrading = false,
+                    currencySymbol = "₹",
+                    onGradeNow = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("6-Month Order Gate: STALLED").assertIsDisplayed()
+        composeRule.onNodeWithText("FYERS NEEDED").assertIsDisplayed()
+        composeRule.onNodeWithTag("order_gate_stalled_summary_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("order_gate_fyers_blocked_message").assertIsDisplayed()
+    }
 }

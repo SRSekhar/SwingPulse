@@ -314,4 +314,61 @@ class LiveSignalTrackingTest {
         assertTrue(db.signalDao().observeAllSignals().first().isEmpty())
         assertEquals(1, db.trackedSignalDao().observeAllTrackedSignals().first().size)
     }
+
+    @Test
+    fun `distinguishes Fyers-stalled option DATA_GAP from stock Yahoo outage DATA_GAP`() {
+        val fnoOptionBlocked = sampleSignal(
+            id = 101L,
+            symbol = "NIFTY 24800 CE",
+            isOption = true,
+            strategy = "F&O • Buy Call"
+        ).copy(
+            outcome = SignalOutcome.DATA_GAP.name,
+            reasonCode = SignalReasonCode.DATA_GAP.name,
+            gradeNote = "Option premium history unavailable via Yahoo Finance — connect Fyers API v3 for option grading."
+        )
+        val stockYahooGap = sampleSignal(
+            id = 102L,
+            symbol = "HAL",
+            isOption = false,
+            strategy = "VCP Breakout"
+        ).copy(
+            outcome = SignalOutcome.DATA_GAP.name,
+            reasonCode = SignalReasonCode.DATA_GAP.name,
+            gradeNote = "Data gap of 12d detected before 2025-01-20 — refused to guess exit."
+        )
+        val stockPending = sampleSignal(
+            id = 103L,
+            symbol = "DIXON",
+            isOption = false,
+            strategy = "Darvas Box"
+        )
+
+        val summary = SignalScorecardEngine.compute(
+            signals = listOf(fnoOptionBlocked, stockYahooGap, stockPending),
+            trackingStartedAtMillis = baseDayMs,
+            nowMillis = baseDayMs + 25 * dayMs
+        )
+
+        val fnoCard = summary.byStrategy.first { it.strategy == "F&O • Buy Call" }
+        assertTrue(fnoCard.isStalledOnFyersOptionData)
+        assertEquals(1, fnoCard.fyersBlockedGapCount)
+        assertEquals(0, fnoCard.otherDataGapCount)
+        assertEquals(0, fnoCard.gateStatus.daysElapsed)
+        assertEquals(SignalScorecardEngine.FYERS_STALLED_MESSAGE, fnoCard.stalledMessage)
+
+        val yahooCard = summary.byStrategy.first { it.strategy == "VCP Breakout" }
+        assertFalse(yahooCard.isStalledOnFyersOptionData)
+        assertEquals(0, yahooCard.fyersBlockedGapCount)
+        assertEquals(1, yahooCard.otherDataGapCount)
+        assertNull(yahooCard.stalledMessage)
+        assertEquals(25, yahooCard.gateStatus.daysElapsed)
+
+        val darvasCard = summary.byStrategy.first { it.strategy == "Darvas Box" }
+        assertFalse(darvasCard.isStalledOnFyersOptionData)
+
+        assertEquals(2, summary.progressingStrategyCount)
+        assertEquals(1, summary.stalledOnFyersStrategyCount)
+        assertEquals(listOf("F&O • Buy Call"), summary.stalledOnFyersStrategyNames)
+    }
 }

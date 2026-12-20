@@ -15,6 +15,17 @@ object SignalScorecardEngine {
 
     const val MIN_ROLLING_FOR_EDGE_DECAY: Int = 20
     const val EDGE_DECAY_WIN_RATE_DROP_PP: Double = 15.0
+    const val FYERS_STALLED_MESSAGE: String =
+        "Blocked on live option data — connect Fyers API v3 to begin grading F&O signals. 6-month window hasn't started for this strategy."
+
+    /**
+     * Data-driven check distinguishing structurally blocked option-history gaps
+     * (missing Fyers API v3 feed) from normal stock-side Yahoo Finance outages.
+     */
+    fun isFyersBlockedOptionGap(signal: TrackedSignalEntity): Boolean =
+        signal.reasonEnum == SignalReasonCode.DATA_GAP &&
+            signal.gradeNote.contains("option", ignoreCase = true) &&
+            signal.gradeNote.contains("Fyers", ignoreCase = true)
 
     data class EdgeDecayAlert(
         val strategy: String,
@@ -32,6 +43,10 @@ object SignalScorecardEngine {
         val pendingCount: Int,
         val gradedCount: Int,
         val reasonCounts: Map<SignalReasonCode, Int>,
+        val fyersBlockedGapCount: Int,
+        val otherDataGapCount: Int,
+        val isStalledOnFyersOptionData: Boolean,
+        val stalledMessage: String?,
         val wins: Int,
         val losses: Int,
         val winRatePct: Double,
@@ -50,7 +65,10 @@ object SignalScorecardEngine {
         val overall: StrategyScorecard,
         val byStrategy: List<StrategyScorecard>,
         val trackingStartedAtMillis: Long,
-        val edgeDecayAlerts: List<EdgeDecayAlert>
+        val edgeDecayAlerts: List<EdgeDecayAlert>,
+        val progressingStrategyCount: Int,
+        val stalledOnFyersStrategyCount: Int,
+        val stalledOnFyersStrategyNames: List<String>
     )
 
     fun compute(
@@ -86,11 +104,17 @@ object SignalScorecardEngine {
                 )
             }
 
+        val stalledStrategies = strategyCards.filter { it.isStalledOnFyersOptionData }
+        val progressingCount = strategyCards.size - stalledStrategies.size
+
         return ScorecardSummary(
             overall = overall,
             byStrategy = strategyCards,
             trackingStartedAtMillis = effectiveStart,
-            edgeDecayAlerts = strategyCards.mapNotNull { it.edgeDecayAlert }
+            edgeDecayAlerts = strategyCards.mapNotNull { it.edgeDecayAlert },
+            progressingStrategyCount = progressingCount,
+            stalledOnFyersStrategyCount = stalledStrategies.size,
+            stalledOnFyersStrategyNames = stalledStrategies.map { it.strategy }
         )
     }
 
@@ -104,9 +128,15 @@ object SignalScorecardEngine {
         val reasonCounts = SignalReasonCode.entries.associateWith { code ->
             items.count { it.reasonEnum == code }
         }
+        val fyersBlockedGapCount = items.count(::isFyersBlockedOptionGap)
+        val totalDataGaps = reasonCounts[SignalReasonCode.DATA_GAP] ?: 0
+        val otherDataGapCount = (totalDataGaps - fyersBlockedGapCount).coerceAtLeast(0)
         val pendingCount = items.count { it.outcomeEnum == SignalOutcome.PENDING }
         val priceGraded = items.filter { it.isPriceGraded && it.rMultiple != null }
             .sortedByDescending { it.gradedAtMillis ?: it.generatedAtMillis }
+
+        val isStalledOnFyers = fyersBlockedGapCount > 0 && priceGraded.isEmpty()
+        val stalledMsg = if (isStalledOnFyers) FYERS_STALLED_MESSAGE else null
 
         val metrics = computeMetrics(priceGraded)
         val avgDays = priceGraded.mapNotNull { it.daysHeld }.takeIf { it.isNotEmpty() }?.average() ?: 0.0
@@ -140,7 +170,7 @@ object SignalScorecardEngine {
 
         val gate = OrderPlacementGate.evaluate(
             strategy = strategy,
-            trackingStartedAtMillis = trackingStartedAtMillis,
+            trackingStartedAtMillis = if (isStalledOnFyers) 0L else trackingStartedAtMillis,
             gradedSignalsForStrategy = priceGraded.size,
             nowMillis = nowMillis
         )
@@ -151,6 +181,10 @@ object SignalScorecardEngine {
             pendingCount = pendingCount,
             gradedCount = priceGraded.size,
             reasonCounts = reasonCounts,
+            fyersBlockedGapCount = fyersBlockedGapCount,
+            otherDataGapCount = otherDataGapCount,
+            isStalledOnFyersOptionData = isStalledOnFyers,
+            stalledMessage = stalledMsg,
             wins = metrics.wins,
             losses = metrics.losses,
             winRatePct = metrics.winRatePct,
