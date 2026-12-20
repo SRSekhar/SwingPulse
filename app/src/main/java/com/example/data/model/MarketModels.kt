@@ -231,5 +231,9 @@ data class BacktestResult(
     val totalTrades: Int,
     val winningTrades: Int,
     val avgHoldingDays: Int,
-    val curve: List<BacktestPoint>
+    val curve: List<BacktestPoint>,
+    val isRealHistorical: Boolean = false,
+    val symbolsTested: Int = 0,
+    val barsEvaluated: Int = 0,
+    val errorNote: String? = null
 )

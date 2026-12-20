@@ -254,9 +254,12 @@ class SwingPulseUiTest {
     fun `FnoDeskTab renders NIFTY positioning, OI walls, and switches to Bull Call Spread`() {
         composeRule.setContent {
             SwingPulseTheme {
+                @Suppress("DEPRECATION")
+                val fixture = com.example.data.local.FnoCatalog.snapshotsFor(MarketUniverse.NSE)
                 com.example.ui.screens.FnoDeskTab(
                     market = MarketUniverse.NSE,
-                    profile = com.example.data.model.RiskProfile()
+                    profile = com.example.data.model.RiskProfile(),
+                    snapshots = fixture
                 )
             }
         }

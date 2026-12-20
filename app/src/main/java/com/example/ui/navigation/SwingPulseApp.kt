@@ -135,6 +135,11 @@ fun SwingPulseApp(
     val strategy by viewModel.selectedStrategy.collectAsStateWithLifecycle()
     val lookback by viewModel.lookbackYears.collectAsStateWithLifecycle()
     val backtestResult by viewModel.backtestResult.collectAsStateWithLifecycle()
+    val backtestComparisons by viewModel.backtestComparisons.collectAsStateWithLifecycle()
+    val isBacktestLoading by viewModel.isBacktestLoading.collectAsStateWithLifecycle()
+    val fnoSnapshots by viewModel.fnoSnapshots.collectAsStateWithLifecycle()
+    val isFnoLoading by viewModel.isFnoLoading.collectAsStateWithLifecycle()
+    val fnoError by viewModel.fnoError.collectAsStateWithLifecycle()
     val journalTrades by viewModel.journalTrades.collectAsStateWithLifecycle()
     val userMessage by viewModel.userMessage.collectAsStateWithLifecycle()
 
@@ -400,7 +405,16 @@ fun SwingPulseApp(
                             selectedStrategy = strategy,
                             lookbackYears = lookback,
                             backtestResult = backtestResult,
+                            backtestComparisons = backtestComparisons,
+                            isBacktestLoading = isBacktestLoading,
                             onChangeBacktest = viewModel::setBacktestParams,
+                            onRefreshBacktest = { viewModel.refreshBacktestHistory(forceRefresh = true) },
+                            onEnsureBacktestLoaded = { viewModel.refreshBacktestHistory(forceRefresh = false) },
+                            fnoSnapshots = fnoSnapshots,
+                            isFnoLoading = isFnoLoading,
+                            fnoError = fnoError,
+                            onRefreshFno = { viewModel.refreshLiveOptionChains(forceRefresh = true) },
+                            onEnsureFnoLoaded = { viewModel.refreshLiveOptionChains(forceRefresh = false) },
                             journalTrades = journalTrades,
                             onAddTrade = viewModel::addJournalTrade,
                             onCloseTrade = viewModel::closeJournalTrade,

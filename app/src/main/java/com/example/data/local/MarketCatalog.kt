@@ -557,77 +557,14 @@ object MarketCatalog {
         }
     }
 
-    fun runBacktest(strategy: String, lookbackYears: Int): BacktestResult {
-        val (baseWin, avgWinR, avgLossR, tradesPerYear, baseDd, avgHold) = when (strategy) {
-            "VCP Breakout" -> BacktestParams(54.0, 2.45, -0.92, 26, -11.8, 18)
-            "Stage 2 + RS ≥ 85" -> BacktestParams(51.5, 2.72, -0.95, 22, -13.4, 24)
-            "Darvas Box" -> BacktestParams(48.5, 2.58, -0.98, 20, -14.9, 21)
-            "Pocket Pivot" -> BacktestParams(52.8, 2.18, -0.89, 32, -10.5, 13)
-            "50 EMA Pullback" -> BacktestParams(56.2, 1.95, -0.90, 28, -9.6, 11)
-            else -> BacktestParams(44.5, 2.35, -1.00, 14, -18.2, 34)
-        }
-        val totalTrades = tradesPerYear * lookbackYears
-        val rng = Random(strategy.hashCode() + lookbackYears * 31)
-        val riskPctPerTrade = 0.015
-        var equity = 100.0
-        var peak = 100.0
-        var maxDd = 0.0
-        var wins = 0
-        var grossWin = 0.0
-        var grossLoss = 0.0
-        val points = mutableListOf(BacktestPoint("Start", 100f, 0f))
-
-        val stepCount = minOf(totalTrades, 48)
-        for (i in 1..stepCount) {
-            val isWin = rng.nextDouble() * 100.0 < baseWin
-            val r = if (isWin) {
-                wins++
-                (avgWinR * (0.65 + rng.nextDouble() * 0.7)).also { grossWin += it }
-            } else {
-                (avgLossR * (0.75 + rng.nextDouble() * 0.45)).also { grossLoss += abs(it) }
-            }
-            equity *= (1.0 + r * riskPctPerTrade)
-            if (equity > peak) peak = equity
-            val dd = ((equity - peak) / peak) * 100.0
-            if (dd < maxDd) maxDd = dd
-            val label = when {
-                i == stepCount -> "End"
-                i % (stepCount / 4).coerceAtLeast(1) == 0 -> "T$i"
-                else -> ""
-            }
-            points.add(BacktestPoint(label, equity.toFloat(), dd.toFloat()))
-        }
-
-        val winRate = (wins.toDouble() / stepCount) * 100.0
-        val pf = if (grossLoss > 0) grossWin / grossLoss else 2.5
-        val avgR = (grossWin - grossLoss) / stepCount
-        val totalReturn = equity - 100.0
-        val cagr = (Math.pow(equity / 100.0, 1.0 / lookbackYears.toDouble()) - 1.0) * 100.0
-        val adjustedWins = ((winRate / 100.0) * totalTrades).roundToInt()
-
-        return BacktestResult(
-            strategyName = strategy,
-            lookbackLabel = "${lookbackYears}Y Simulated",
-            totalReturnPct = totalReturn,
-            cagrPct = cagr,
-            maxDrawdownPct = minOf(maxDd, baseDd * 0.75),
-            winRatePct = winRate,
-            profitFactor = pf,
-            avgRMultiple = avgR,
-            expectancyR = (winRate / 100.0) * avgWinR - ((1.0 - winRate / 100.0) * abs(avgLossR)),
-            totalTrades = totalTrades,
-            winningTrades = adjustedWins,
-            avgHoldingDays = avgHold,
-            curve = points
+    /**
+     * Real backtesting lives in HistoricalBacktestEngine and requires actual OHLCV candle series.
+     * Kept only as a safe honest stub so no hardcoded/simulated win-rate table remains in the codebase.
+     */
+    fun runBacktest(strategy: String, lookbackYears: Int): BacktestResult =
+        com.example.data.remote.HistoricalBacktestEngine.emptyError(
+            strategy = strategy,
+            lookbackYears = lookbackYears,
+            reason = "Fetching real historical OHLCV candles from Yahoo Finance…"
         )
-    }
-
-    private data class BacktestParams(
-        val winPct: Double,
-        val avgWinR: Double,
-        val avgLossR: Double,
-        val tradesPerYear: Int,
-        val baseDd: Double,
-        val avgHold: Int
-    )
 }

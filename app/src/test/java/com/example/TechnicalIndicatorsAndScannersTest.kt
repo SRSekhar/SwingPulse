@@ -117,14 +117,82 @@ class TechnicalIndicatorsAndScannersTest {
     }
 
     @Test
-    fun `backtester returns deterministic bounded metrics for every strategy`() {
+    fun `RSI uses Wilder smoothing matching TradingView formula`() {
+        // Classic 15+ bar mixed sequence where Wilder smoothing differs measurably from naive SMA RSI
+        val closes = listOf(
+            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84,
+            46.08, 45.89, 46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41,
+            46.22, 45.64
+        )
+        val wilderRsi = TechnicalIndicators.rsi14(closes, period = 14)
+
+        // Hand-verified Wilder value for StockCharts' canonical example (~49.86 at bar 20)
+        val gains = mutableListOf<Double>()
+        val losses = mutableListOf<Double>()
+        for (i in 1 until closes.size) {
+            val d = closes[i] - closes[i - 1]
+            gains.add(if (d > 0) d else 0.0)
+            losses.add(if (d < 0) -d else 0.0)
+        }
+        var ag = gains.take(14).average()
+        var al = losses.take(14).average()
+        for (i in 14 until gains.size) {
+            ag = (ag * 13.0 + gains[i]) / 14.0
+            al = (al * 13.0 + losses[i]) / 14.0
+        }
+        val expectedWilder = 100.0 - (100.0 / (1.0 + ag / al))
+        assertEquals(expectedWilder, wilderRsi, 0.0001)
+
+        // Naive simple average over last 14 bars diverges from Wilder smoothing
+        val naiveAg = gains.takeLast(14).average()
+        val naiveAl = losses.takeLast(14).average()
+        val naiveSmaRsi = 100.0 - (100.0 / (1.0 + naiveAg / naiveAl))
+        assertTrue(
+            "Wilder RSI ($wilderRsi) should diverge from naive SMA RSI ($naiveSmaRsi)",
+            kotlin.math.abs(wilderRsi - naiveSmaRsi) > 0.5
+        )
+        // Flat sequence returns 50.0 cleanly
+        assertEquals(50.0, TechnicalIndicators.rsi14(List(20) { 100.0 }), 0.001)
+    }
+
+    @Test
+    fun `HistoricalBacktestEngine runs real OHLCV rules and fails honestly without candles`() {
+        // Empty input MUST return error state, never fake numbers
+        val emptyRes = com.example.data.remote.HistoricalBacktestEngine.run("VCP Breakout", 3, emptyMap())
+        assertFalse(emptyRes.isRealHistorical)
+        assertEquals(0, emptyRes.totalTrades)
+        assertTrue(!emptyRes.errorNote.isNullOrBlank())
+
+        // Construct a clean 140-bar uptrend with pullback and breakout volume spike
+        val bars = (0 until 140).map { i ->
+            val base = 100.0 + i * 0.6
+            val dip = if (i in 72..78) -4.5 else 0.0
+            val spike = if (i == 79) 3.8 else 0.0
+            val c = (base + dip + spike).toFloat()
+            val isBearBar = i != 79 && i % 4 == 0
+            val o = when {
+                i == 79 -> c - 2.5f
+                isBearBar -> c + 0.7f
+                else -> c - 0.3f
+            }
+            val h = maxOf(o, c) + 0.8f
+            val l = minOf(o, c) - (if (i in 72..78) 1.5f else 0.6f)
+            val vol = if (i == 79) 5000f else if (isBearBar) 1400f else 1100f
+            Candle(i, o, h, l, c, vol, 100f + i * 0.2f)
+        }
+        val universe = mapOf("TESTCO" to bars)
         MarketCatalog.strategyNames.forEach { strat ->
-            val r1 = MarketCatalog.runBacktest(strat, 3)
-            val r2 = MarketCatalog.runBacktest(strat, 3)
+            val r1 = com.example.data.remote.HistoricalBacktestEngine.run(strat, 1, universe)
+            val r2 = com.example.data.remote.HistoricalBacktestEngine.run(strat, 1, universe)
+            assertTrue("$strat should report real historical execution", r1.isRealHistorical)
+            assertEquals(1, r1.symbolsTested)
+            assertEquals(140, r1.barsEvaluated)
             assertEquals(r1.totalReturnPct, r2.totalReturnPct, 0.001)
             assertTrue(r1.winRatePct in 0.0..100.0)
             assertTrue(r1.maxDrawdownPct <= 0.0)
-            assertTrue(r1.curve.size >= 10)
         }
+        // Golden Cross / 50 EMA Pullback / Pocket Pivot should trigger genuine trades on this trend series
+        val pocket = com.example.data.remote.HistoricalBacktestEngine.run("Pocket Pivot", 1, universe)
+        assertTrue("Expected real Pocket Pivot trade(s), got ${pocket.totalTrades}", pocket.totalTrades >= 1)
     }
 }

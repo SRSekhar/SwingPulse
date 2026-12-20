@@ -23,18 +23,30 @@ object TechnicalIndicators {
         }
     }
 
+    /**
+     * Standard Wilder's smoothed RSI (matches TradingView / broker platforms).
+     * Seeds average gain/loss over the first [period] price changes, then applies
+     * recursive smoothing: avg = (prevAvg * (period - 1) + current) / period.
+     */
     fun rsi14(closes: List<Double>, period: Int = 14): Double {
-        if (closes.size <= period) return 50.0
+        if (period <= 0 || closes.size <= period) return 50.0
         var gainSum = 0.0
         var lossSum = 0.0
-        val start = closes.size - period
-        for (i in start until closes.size) {
+        for (i in 1..period) {
             val delta = closes[i] - closes[i - 1]
-            if (delta >= 0) gainSum += delta else lossSum += abs(delta)
+            if (delta > 0.0) gainSum += delta else lossSum += abs(delta)
         }
-        val avgGain = gainSum / period
-        val avgLoss = lossSum / period
-        if (avgLoss <= 1e-9) return 100.0
+        var avgGain = gainSum / period
+        var avgLoss = lossSum / period
+        for (i in (period + 1) until closes.size) {
+            val delta = closes[i] - closes[i - 1]
+            val gain = if (delta > 0.0) delta else 0.0
+            val loss = if (delta < 0.0) abs(delta) else 0.0
+            avgGain = (avgGain * (period - 1) + gain) / period
+            avgLoss = (avgLoss * (period - 1) + loss) / period
+        }
+        if (avgGain <= 1e-12 && avgLoss <= 1e-12) return 50.0
+        if (avgLoss <= 1e-12) return 100.0
         val rs = avgGain / avgLoss
         return 100.0 - (100.0 / (1.0 + rs))
     }

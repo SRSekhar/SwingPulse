@@ -73,10 +73,71 @@ import kotlin.math.abs
 @Composable
 fun FnoDeskTab(
     market: MarketUniverse,
-    profile: RiskProfile
+    profile: RiskProfile,
+    snapshots: List<com.example.data.local.FnoSnapshot> = emptyList(),
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onRefresh: () -> Unit = {},
+    onEnsureLoaded: () -> Unit = {}
 ) {
-    val snapshots = remember(market) { FnoCatalog.snapshotsFor(market) }
-    var selectedSymbol by remember(market) { mutableStateOf(snapshots.first().symbol) }
+    LaunchedEffect(market) {
+        onEnsureLoaded()
+    }
+
+    if (snapshots.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().testTag("fno_desk_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                GlassCard(borderColor = if (errorMessage != null) CrimsonRisk.copy(alpha = 0.5f) else BorderHairline) {
+                    Text("F&O Positioning", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (isLoading) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.height(20.dp).width(20.dp),
+                                strokeWidth = 2.dp,
+                                color = CyanSecondary
+                            )
+                            Text(
+                                "Fetching live option chain from NSE public endpoint...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    } else {
+                        Text(
+                            errorMessage
+                                ?: "Live option chain has not loaded yet. No hardcoded demo figures are shown.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (errorMessage != null) AmberCaution else TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        androidx.compose.material3.Button(
+                            onClick = onRefresh,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("fno_retry_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = CyanSecondary,
+                                contentColor = Color(0xFF0A101D)
+                            )
+                        ) {
+                            Text("Fetch Live Option Chain", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var selectedSymbol by remember(market, snapshots) { mutableStateOf(snapshots.first().symbol) }
     val snap = snapshots.firstOrNull { it.symbol == selectedSymbol } ?: snapshots.first()
     val atmRow = remember(snap) { snap.strikes.firstOrNull { it.isAtm } ?: snap.strikes[snap.strikes.size / 2] }
 
@@ -124,6 +185,24 @@ fun FnoDeskTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (!errorMessage.isNullOrBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = AmberCaution.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberCaution,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+
         // 1. Clean Instrument Selector + Positioning Summary
         item {
             GlassCard(
@@ -138,7 +217,7 @@ fun FnoDeskTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("F&O Positioning", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                         Text(
                             "${snap.expiryLabel} • Lot ${snap.lotSize} • ${snap.buildupLabel}",
@@ -146,13 +225,26 @@ fun FnoDeskTab(
                             color = TextSecondary
                         )
                     }
-                    Surface(shape = RoundedCornerShape(8.dp), color = SurfaceElevated, border = BorderStroke(1.dp, BorderHairline)) {
-                        Text(
-                            snap.asOfLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AmberCaution,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (snap.isLiveData) EmeraldDim else SurfaceElevated,
+                            border = BorderStroke(1.dp, if (snap.isLiveData) EmeraldPrimary.copy(alpha = 0.55f) else BorderHairline)
+                        ) {
+                            Text(
+                                snap.asOfLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (snap.isLiveData) EmeraldBright else AmberCaution,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = onRefresh,
+                            enabled = !isLoading,
+                            modifier = Modifier.testTag("fno_refresh_button")
+                        ) {
+                            Text(if (isLoading) "..." else "↻", color = CyanSecondary)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))

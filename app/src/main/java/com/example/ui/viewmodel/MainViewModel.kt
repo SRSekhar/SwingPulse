@@ -188,16 +188,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _compareRightSymbol = MutableStateFlow("DIXON")
     val compareRightSymbol: StateFlow<String> = _compareRightSymbol.asStateFlow()
 
-    // Backtest
+    // Market data provider (swappable to FyersMarketDataProvider once broker token is configured)
+    private val marketDataProvider: com.example.data.remote.MarketDataProvider =
+        com.example.data.remote.YahooSnapshotProvider()
+
+    // Live F&O Option Chain state (never silently falls back to static fixtures)
+    private val _fnoSnapshots = MutableStateFlow<List<com.example.data.local.FnoSnapshot>>(emptyList())
+    val fnoSnapshots: StateFlow<List<com.example.data.local.FnoSnapshot>> = _fnoSnapshots.asStateFlow()
+
+    private val _isFnoLoading = MutableStateFlow(false)
+    val isFnoLoading: StateFlow<Boolean> = _isFnoLoading.asStateFlow()
+
+    private val _fnoError = MutableStateFlow<String?>(null)
+    val fnoError: StateFlow<String?> = _fnoError.asStateFlow()
+    private var lastFnoMarketLoaded: MarketUniverse? = null
+
+    // Backtest (real bar-by-bar OHLCV historical execution)
     private val _selectedStrategy = MutableStateFlow(MarketCatalog.strategyNames.first())
     val selectedStrategy: StateFlow<String> = _selectedStrategy.asStateFlow()
 
     private val _lookbackYears = MutableStateFlow(3)
     val lookbackYears: StateFlow<Int> = _lookbackYears.asStateFlow()
 
-    val backtestResult: StateFlow<BacktestResult> = combine(_selectedStrategy, _lookbackYears) { s, y ->
-        MarketCatalog.runBacktest(s, y)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, MarketCatalog.runBacktest(MarketCatalog.strategyNames.first(), 3))
+    private val _isBacktestLoading = MutableStateFlow(false)
+    val isBacktestLoading: StateFlow<Boolean> = _isBacktestLoading.asStateFlow()
+
+    private val _historyCache = MutableStateFlow<Map<String, Map<String, List<com.example.data.model.Candle>>>>(emptyMap())
+    private val _backtestFetchError = MutableStateFlow<String?>(null)
+
+    val backtestComparisons: StateFlow<List<BacktestResult>> = combine(
+        _selectedMarket,
+        _lookbackYears,
+        _historyCache,
+        _backtestFetchError
+    ) { market, years, cache, fetchErr ->
+        val key = "${market.name}_$years"
+        val candles = cache[key]
+        if (!candles.isNullOrEmpty()) {
+            MarketCatalog.strategyNames.map { strat ->
+                com.example.data.remote.HistoricalBacktestEngine.run(strat, years, candles)
+            }
+        } else {
+            val reason = fetchErr ?: "Tap Run Real Backtest to load ${years}Y daily OHLCV candles from Yahoo Finance."
+            MarketCatalog.strategyNames.map { strat ->
+                com.example.data.remote.HistoricalBacktestEngine.emptyError(strat, years, reason)
+            }
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        MarketCatalog.strategyNames.map {
+            com.example.data.remote.HistoricalBacktestEngine.emptyError(
+                it,
+                3,
+                "Tap Run Real Backtest to load 3Y daily OHLCV candles from Yahoo Finance."
+            )
+        }
+    )
+
+    val backtestResult: StateFlow<BacktestResult> = combine(_selectedStrategy, backtestComparisons) { s, list ->
+        list.firstOrNull { it.strategyName == s } ?: list.first()
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        com.example.data.remote.HistoricalBacktestEngine.emptyError(
+            MarketCatalog.strategyNames.first(),
+            3,
+            "Tap Run Real Backtest to load 3Y daily OHLCV candles from Yahoo Finance."
+        )
+    )
 
     // AI States
     private val _marketBriefState = MutableStateFlow<AiTextState>(AiTextState.Idle)
@@ -474,8 +533,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBacktestParams(strategy: String, years: Int) {
+        val yearsChanged = _lookbackYears.value != years
         _selectedStrategy.value = strategy
         _lookbackYears.value = years
+        if (yearsChanged) {
+            refreshBacktestHistory(forceRefresh = false)
+        }
+    }
+
+    fun refreshBacktestHistory(forceRefresh: Boolean = false) {
+        val market = _selectedMarket.value
+        val years = _lookbackYears.value
+        val key = "${market.name}_$years"
+        if (!forceRefresh && _historyCache.value.containsKey(key)) return
+        if (_isBacktestLoading.value) return
+
+        viewModelScope.launch {
+            _isBacktestLoading.value = true
+            _backtestFetchError.value = null
+            try {
+                val symbols = MarketCatalog.stocksFor(market).map { it.symbol }
+                val fetched = com.example.data.remote.MarketDataService.fetchUniverseHistory(
+                    market = market,
+                    symbols = symbols,
+                    lookbackYears = years
+                )
+                if (fetched.isEmpty()) {
+                    _backtestFetchError.value =
+                        "Could not fetch ${years}Y historical OHLCV candles from Yahoo Finance (network/firewall blocked). No simulated numbers shown."
+                } else {
+                    _historyCache.value = _historyCache.value + (key to fetched)
+                    postMessage("Backtested on real ${years}Y candles (${fetched.size}/${symbols.size} ${market.label} stocks)")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _backtestFetchError.value = "Historical data fetch failed (${e.javaClass.simpleName})."
+            } finally {
+                _isBacktestLoading.value = false
+            }
+        }
+    }
+
+    fun refreshLiveOptionChains(forceRefresh: Boolean = false) {
+        val market = _selectedMarket.value
+        if (!forceRefresh && lastFnoMarketLoaded == market && _fnoSnapshots.value.isNotEmpty()) return
+        if (_isFnoLoading.value) return
+
+        viewModelScope.launch {
+            _isFnoLoading.value = true
+            _fnoError.value = null
+            try {
+                val symbols = com.example.data.local.FnoCatalog.trackedSymbolsFor(market)
+                val loaded = mutableListOf<com.example.data.local.FnoSnapshot>()
+                val errors = mutableListOf<String>()
+                for (sym in symbols) {
+                    when (val res = marketDataProvider.fetchOptionChain(sym, market)) {
+                        is com.example.data.remote.OptionChainResult.Success -> loaded.add(res.snapshot)
+                        is com.example.data.remote.OptionChainResult.Error -> errors.add("$sym: ${res.message}")
+                    }
+                }
+                _fnoSnapshots.value = loaded
+                lastFnoMarketLoaded = if (loaded.isNotEmpty()) market else null
+                _fnoError.value = when {
+                    loaded.isEmpty() -> errors.firstOrNull()
+                        ?: "Live option chain unavailable for ${market.label}."
+                    errors.isNotEmpty() -> "Partial live chain (${loaded.size}/${symbols.size}): ${errors.first()}"
+                    else -> null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _fnoSnapshots.value = emptyList()
+                _fnoError.value = "Option chain request failed (${e.javaClass.simpleName})."
+            } finally {
+                _isFnoLoading.value = false
+            }
+        }
     }
 
     // ---- AI Features (Firebase AI Logic) ----

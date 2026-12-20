@@ -1,13 +1,19 @@
 package com.example.data.remote
 
+import com.example.data.local.FnoSnapshot
 import com.example.data.model.IndexTicker
 import com.example.data.model.MarketUniverse
 import com.example.data.model.StockItem
 
+sealed interface OptionChainResult {
+    data class Success(val snapshot: FnoSnapshot) : OptionChainResult
+    data class Error(val message: String) : OptionChainResult
+}
+
 /**
  * Clean plug-and-play market data feed contract.
- * Ready for FYERS API v3 integration next month (implement FyersMarketDataProvider
- * against this interface and swap in MainViewModel without changing UI screens).
+ * Implemented by [FyersMarketDataProvider] (FYERS API v3) and [YahooSnapshotProvider]
+ * (Yahoo OHLCV + real NSE public option chain endpoint).
  */
 interface MarketDataProvider {
     val providerName: String
@@ -19,15 +25,20 @@ interface MarketDataProvider {
         currentStocks: List<StockItem>,
         fallbackIndices: List<IndexTicker>
     ): LiveRefreshSummary
+
+    suspend fun fetchOptionChain(
+        symbol: String,
+        market: MarketUniverse
+    ): OptionChainResult
 }
 
 /**
- * Active on-demand quote/candle provider backed by Yahoo Finance chart API.
- * Used until a live broker API (e.g., FYERS API v3) is connected.
+ * Default zero-API-key provider backed by Yahoo Finance OHLCV charts and
+ * NSE India's public option chain JSON endpoint for NSE derivatives.
  */
 class YahooSnapshotProvider : MarketDataProvider {
-    override val providerName: String = "Yahoo Finance (On-Demand)"
-    override val supportsLiveOptionChain: Boolean = false
+    override val providerName: String = "Yahoo OHLCV + NSE Option Chain"
+    override val supportsLiveOptionChain: Boolean = true
     override val supportsFullUniverse: Boolean = false
 
     override suspend fun refreshMarket(
@@ -35,4 +46,9 @@ class YahooSnapshotProvider : MarketDataProvider {
         currentStocks: List<StockItem>,
         fallbackIndices: List<IndexTicker>
     ): LiveRefreshSummary = MarketDataService.refreshMarket(market, currentStocks, fallbackIndices)
+
+    override suspend fun fetchOptionChain(
+        symbol: String,
+        market: MarketUniverse
+    ): OptionChainResult = NseOptionChainService.fetchOptionChain(symbol, market)
 }

@@ -106,6 +106,15 @@ fun ToolsScreen(
     lookbackYears: Int,
     backtestResult: BacktestResult,
     onChangeBacktest: (String, Int) -> Unit,
+    backtestComparisons: List<BacktestResult> = emptyList(),
+    isBacktestLoading: Boolean = false,
+    onRefreshBacktest: () -> Unit = {},
+    onEnsureBacktestLoaded: () -> Unit = {},
+    fnoSnapshots: List<com.example.data.local.FnoSnapshot> = emptyList(),
+    isFnoLoading: Boolean = false,
+    fnoError: String? = null,
+    onRefreshFno: () -> Unit = {},
+    onEnsureFnoLoaded: () -> Unit = {},
     journalTrades: List<TradeJournalEntity>,
     onAddTrade: (TradeJournalEntity) -> Unit,
     onCloseTrade: (TradeJournalEntity, Double) -> Unit,
@@ -164,8 +173,26 @@ fun ToolsScreen(
 
         when (initialSubTab) {
             ToolsSubTab.CALC -> RiskCalculatorTab(market, preferences.riskProfile, riskPrefill, journalTrades, onAddTrade)
-            ToolsSubTab.FNO -> FnoDeskTab(market, preferences.riskProfile)
-            ToolsSubTab.BACKTEST -> BacktestTab(selectedStrategy, lookbackYears, backtestResult, onChangeBacktest)
+            ToolsSubTab.FNO -> FnoDeskTab(
+                market = market,
+                profile = preferences.riskProfile,
+                snapshots = fnoSnapshots,
+                isLoading = isFnoLoading,
+                errorMessage = fnoError,
+                onRefresh = onRefreshFno,
+                onEnsureLoaded = onEnsureFnoLoaded
+            )
+            ToolsSubTab.BACKTEST -> BacktestTab(
+                market = market,
+                selectedStrategy = selectedStrategy,
+                lookbackYears = lookbackYears,
+                result = backtestResult,
+                comparisons = backtestComparisons,
+                isLoading = isBacktestLoading,
+                onChangeBacktest = onChangeBacktest,
+                onRefresh = onRefreshBacktest,
+                onEnsureLoaded = onEnsureBacktestLoaded
+            )
             ToolsSubTab.COMPARE -> ComparatorTab(market, compareLeftSymbol, compareRightSymbol, onSelectCompare)
             ToolsSubTab.JOURNAL -> JournalTab(preferences.riskProfile.currencySymbol, journalTrades, onAddTrade, onCloseTrade, onDeleteTrade)
             ToolsSubTab.SETTINGS -> SettingsTab(
@@ -643,18 +670,51 @@ private fun RiskCalculatorTab(
 
 @Composable
 private fun BacktestTab(
+    market: MarketUniverse,
     selectedStrategy: String,
     lookbackYears: Int,
     result: BacktestResult,
-    onChangeBacktest: (String, Int) -> Unit
+    comparisons: List<BacktestResult>,
+    isLoading: Boolean,
+    onChangeBacktest: (String, Int) -> Unit,
+    onRefresh: () -> Unit,
+    onEnsureLoaded: () -> Unit
 ) {
+    LaunchedEffect(market, lookbackYears) {
+        onEnsureLoaded()
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SectionHeader("Strategy Backtest & Edge Lab", "Simulated educational metrics • Not forward returns")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Historical Backtest Lab", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Text(
+                        if (result.isRealHistorical)
+                            "Real OHLCV replay • ${result.symbolsTested} stocks • ${result.barsEvaluated} daily bars"
+                        else "Runs actual entry/exit rules on Yahoo Finance daily candles",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.isRealHistorical) EmeraldBright else TextSecondary
+                    )
+                }
+                Button(
+                    onClick = onRefresh,
+                    enabled = !isLoading,
+                    modifier = Modifier.height(48.dp).testTag("backtest_run_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color(0xFF0A101D))
+                ) {
+                    Text(if (isLoading) "Running..." else "Run", style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
         item {
             Row(
@@ -689,62 +749,115 @@ private fun BacktestTab(
                 }
             }
         }
-        item {
-            GlassCard {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(result.strategyName, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    Text(result.lookbackLabel, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                EquityCurveChart(points = result.curve)
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("TOTAL RET", Fmt.pct(result.totalReturnPct), EmeraldBright, "CAGR ${"%.1f".format(result.cagrPct)}%", Modifier.weight(1f))
-                MetricTile("MAX DD", Fmt.pct(result.maxDrawdownPct), CrimsonRisk, "Risk peak-trough", Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("WIN RATE", "${"%.1f".format(result.winRatePct)}%", CyanSecondary, "${result.winningTrades}/${result.totalTrades} wins", Modifier.weight(1f))
-                MetricTile("PROFIT FACTOR", "${"%.2f".format(result.profitFactor)}", EmeraldBright, "Avg Hold ${result.avgHoldingDays}d", Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("AVG R", "${if (result.avgRMultiple >= 0) "+" else ""}${"%.2f".format(result.avgRMultiple)}R", TextPrimary, modifier = Modifier.weight(1f))
-                MetricTile("EXPECTANCY", "${if (result.expectancyR >= 0) "+" else ""}${"%.2f".format(result.expectancyR)}R", AmberCaution, modifier = Modifier.weight(1f))
-            }
-        }
-        item {
-            GlassCard {
-                Text("Indicator Edge Explorer", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Text("All strategies compared over ${lookbackYears}Y simulated window", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                Spacer(modifier = Modifier.height(8.dp))
-                MarketCatalog.strategyNames.forEach { strat ->
-                    val r = MarketCatalog.runBacktest(strat, lookbackYears)
+
+        if (isLoading) {
+            item {
+                GlassCard(borderColor = CyanSecondary.copy(alpha = 0.45f)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = CyanSecondary
+                        )
                         Text(
-                            strat,
+                            "Fetching ${lookbackYears}Y daily OHLCV candles and simulating entry/exit rules...",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (strat == selectedStrategy) EmeraldBright else TextPrimary,
-                            fontWeight = if (strat == selectedStrategy) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.weight(1.4f)
+                            color = TextPrimary
                         )
-                        Text("${"%.0f".format(r.winRatePct)}%", style = MonoNumberStyle.copy(fontSize = 11.sp), color = CyanSecondary, modifier = Modifier.weight(0.6f))
-                        Text("PF ${"%.2f".format(r.profitFactor)}", style = MonoNumberStyle.copy(fontSize = 11.sp), color = TextSecondary, modifier = Modifier.weight(0.75f))
-                        Text(
-                            Fmt.pct(r.totalReturnPct),
-                            style = MonoNumberStyle.copy(fontSize = 11.sp),
-                            color = if (r.totalReturnPct >= 0) EmeraldBright else CrimsonRisk,
-                            modifier = Modifier.weight(0.8f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End
-                        )
+                    }
+                }
+            }
+        }
+
+        if (!result.errorNote.isNullOrBlank()) {
+            item {
+                GlassCard(borderColor = AmberCaution.copy(alpha = 0.5f)) {
+                    Text(
+                        result.errorNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberCaution
+                    )
+                }
+            }
+        }
+
+        if (result.isRealHistorical && result.totalTrades > 0) {
+            item {
+                GlassCard(borderColor = EmeraldPrimary.copy(alpha = 0.35f)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(result.strategyName, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Surface(shape = RoundedCornerShape(8.dp), color = EmeraldDim) {
+                            Text(
+                                "REAL • ${result.lookbackLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldBright,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EquityCurveChart(points = result.curve)
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile("TOTAL RET", Fmt.pct(result.totalReturnPct), if (result.totalReturnPct >= 0) EmeraldBright else CrimsonRisk, "CAGR ${"%.1f".format(result.cagrPct)}%", Modifier.weight(1f))
+                    MetricTile("MAX DD", Fmt.pct(result.maxDrawdownPct), CrimsonRisk, "Risk peak-trough", Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile("WIN RATE", "${"%.1f".format(result.winRatePct)}%", CyanSecondary, "${result.winningTrades}/${result.totalTrades} wins", Modifier.weight(1f))
+                    MetricTile("PROFIT FACTOR", "${"%.2f".format(result.profitFactor)}", EmeraldBright, "Avg Hold ${result.avgHoldingDays}d", Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile("AVG R", "${if (result.avgRMultiple >= 0) "+" else ""}${"%.2f".format(result.avgRMultiple)}R", TextPrimary, modifier = Modifier.weight(1f))
+                    MetricTile("EXPECTANCY", "${if (result.expectancyR >= 0) "+" else ""}${"%.2f".format(result.expectancyR)}R", AmberCaution, modifier = Modifier.weight(1f))
+                }
+            }
+            item {
+                GlassCard {
+                    Text("Strategy Edge Comparison", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("Same real ${lookbackYears}Y OHLCV history • No simulated placeholders", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    comparisons.forEach { r ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                r.strategyName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (r.strategyName == selectedStrategy) EmeraldBright else TextPrimary,
+                                fontWeight = if (r.strategyName == selectedStrategy) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            Text(
+                                if (r.totalTrades > 0) "${"%.0f".format(r.winRatePct)}%" else "—",
+                                style = MonoNumberStyle.copy(fontSize = 11.sp),
+                                color = CyanSecondary,
+                                modifier = Modifier.weight(0.55f)
+                            )
+                            Text(
+                                if (r.totalTrades > 0) "PF ${"%.2f".format(r.profitFactor)}" else "0 tr",
+                                style = MonoNumberStyle.copy(fontSize = 11.sp),
+                                color = TextSecondary,
+                                modifier = Modifier.weight(0.75f)
+                            )
+                            Text(
+                                if (r.totalTrades > 0) Fmt.pct(r.totalReturnPct) else "—",
+                                style = MonoNumberStyle.copy(fontSize = 11.sp),
+                                color = if (r.totalReturnPct >= 0) EmeraldBright else CrimsonRisk,
+                                modifier = Modifier.weight(0.8f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End
+                            )
+                        }
                     }
                 }
             }

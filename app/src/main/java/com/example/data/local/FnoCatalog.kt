@@ -44,7 +44,9 @@ data class FnoSnapshot(
     val futuresBasisPct: Double,
     val buildupLabel: String,
     val strikes: List<OptionStrikeRow>,
-    val asOfLabel: String = "EOD SNAPSHOT"
+    val asOfLabel: String = "EOD SNAPSHOT",
+    val isLiveData: Boolean = false,
+    val atmIvPct: Double? = null
 )
 
 data class FnoPayoffPoint(
@@ -67,6 +69,27 @@ data class FnoPayoffSummary(
  */
 object FnoCatalog {
 
+    /** Official contract lot sizes (NSE/FAOP/70616 effective Jan 2026; OCC US equity options = 100). */
+    fun officialLotSize(symbol: String): Int = when (symbol.uppercase()) {
+        "NIFTY" -> 65
+        "BANKNIFTY" -> 30
+        "FINNIFTY" -> 60
+        "MIDCPNIFTY" -> 120
+        "HAL" -> 150
+        "SPY", "NVDA", "QQQ" -> 100
+        else -> 1
+    }
+
+    fun trackedSymbolsFor(market: MarketUniverse): List<String> = when (market) {
+        MarketUniverse.NSE -> listOf("NIFTY", "BANKNIFTY", "HAL")
+        MarketUniverse.US -> listOf("SPY", "NVDA")
+    }
+
+    /**
+     * Static demo fixture retained strictly for unit tests / offline schema reference.
+     * NEVER used silently by FnoDeskTab or FnoSignalGenerator in place of live chains.
+     */
+    @Deprecated("Use NseOptionChainService or FyersMarketDataProvider for live F&O option chains.")
     fun snapshotsFor(market: MarketUniverse): List<FnoSnapshot> = when (market) {
         MarketUniverse.NSE -> listOf(
             FnoSnapshot(

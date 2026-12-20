@@ -44,6 +44,7 @@ class AppSignalGeneratorTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun generatesValidLotSizedFnoSignalsForNseAndUs() {
         val profile = RiskProfile(
             accountCapital = 500_000.0,

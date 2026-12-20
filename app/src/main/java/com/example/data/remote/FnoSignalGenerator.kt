@@ -329,7 +329,8 @@ object FnoSignalGenerator {
         market: MarketUniverse,
         prefs: AppPreferences,
         maxCount: Int = 4,
-        useAiNote: Boolean = false
+        useAiNote: Boolean = false,
+        provider: MarketDataProvider = YahooSnapshotProvider()
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         val db = AppDatabase.getInstance(context)
         val signalDao = db.signalDao()
@@ -341,8 +342,23 @@ object FnoSignalGenerator {
             .map { it.symbol.uppercase() }
             .toSet()
 
+        val trackedSymbols = FnoCatalog.trackedSymbolsFor(market)
+        val liveSnapshots = mutableListOf<FnoSnapshot>()
+        val errors = mutableListOf<String>()
+        for (sym in trackedSymbols) {
+            when (val res = provider.fetchOptionChain(sym, market)) {
+                is OptionChainResult.Success -> liveSnapshots.add(res.snapshot)
+                is OptionChainResult.Error -> errors.add("$sym: ${res.message}")
+            }
+        }
+
+        if (liveSnapshots.isEmpty()) {
+            val detail = errors.firstOrNull() ?: "No live option chain available for ${market.label}."
+            return@withContext 0 to "Live F&O option chain unavailable ($detail). No static fallback signals were generated."
+        }
+
         val candidates = buildFnoCandidates(
-            snapshots = FnoCatalog.snapshotsFor(market),
+            snapshots = liveSnapshots,
             market = market,
             riskProfile = prefs.riskProfile,
             maxCount = maxCount + recentFnoContracts.size
@@ -350,7 +366,7 @@ object FnoSignalGenerator {
             .take(maxCount)
 
         if (candidates.isEmpty()) {
-            return@withContext 0 to "Today's F&O setups are already active in your feed."
+            return@withContext 0 to "Today's live F&O setups are already active in your feed."
         }
 
         var saved = 0

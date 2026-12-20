@@ -132,10 +132,40 @@ object MarketDataService {
         )
     }
 
-    private fun fetchChart(yahooSymbol: String): LiveSeries? {
+    /**
+     * Fetches full daily OHLCV history (up to 1y/3y/5y) for real strategy backtesting.
+     * Returns only symbols with valid historical bars; empty map if offline/blocked.
+     */
+    suspend fun fetchUniverseHistory(
+        market: MarketUniverse,
+        symbols: List<String>,
+        lookbackYears: Int
+    ): Map<String, List<Candle>> = withContext(Dispatchers.IO) {
+        val range = when {
+            lookbackYears >= 5 -> "5y"
+            lookbackYears >= 3 -> "3y"
+            else -> "1y"
+        }
+        val fetched = coroutineScope {
+            symbols.distinct().map { sym ->
+                async {
+                    val ySym = if (market == MarketUniverse.NSE) "$sym.NS" else sym
+                    val series = fetchChart(ySym, range = range, maxCandles = 1500)
+                    if (series != null && series.candles.size >= 40) sym to series.candles else null
+                }
+            }.awaitAll()
+        }
+        fetched.filterNotNull().toMap()
+    }
+
+    private fun fetchChart(
+        yahooSymbol: String,
+        range: String = "6mo",
+        maxCandles: Int = 60
+    ): LiveSeries? {
         return try {
             val encoded = java.net.URLEncoder.encode(yahooSymbol, "UTF-8")
-            val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?range=6mo&interval=1d"
+            val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?range=$range&interval=1d"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
@@ -144,7 +174,7 @@ object MarketDataService {
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return null
-                parseYahooChartJson(yahooSymbol, body)
+                parseYahooChartJson(yahooSymbol, body, maxCandles = maxCandles)
             }
         } catch (_: Exception) {
             null
@@ -156,7 +186,11 @@ object MarketDataService {
     }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun parseYahooChartJson(symbol: String, jsonText: String): LiveSeries? {
+    internal fun parseYahooChartJson(
+        symbol: String,
+        jsonText: String,
+        maxCandles: Int = 60
+    ): LiveSeries? {
         return try {
             val adapter = moshi.adapter(Map::class.java)
             val root = adapter.fromJson(jsonText) ?: return null
@@ -213,7 +247,7 @@ object MarketDataService {
                 changePct = changePct,
                 high52w = high52w,
                 low52w = low52w,
-                candles = candles.takeLast(60)
+                candles = candles.takeLast(maxCandles)
             )
         } catch (_: Exception) {
             null
