@@ -1,0 +1,295 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import com.example.data.local.AppPreferences
+import com.example.data.local.MarketCatalog
+import com.example.data.model.MarketUniverse
+import com.example.data.model.ScreenerFilter
+import com.example.ui.screens.LockScreen
+import com.example.ui.screens.PulseScreen
+import com.example.ui.screens.RrgScreen
+import com.example.ui.screens.ScreenerScreen
+import com.example.ui.screens.SignalsScreen
+import com.example.ui.theme.SwingPulseTheme
+import com.example.ui.viewmodel.AiTextState
+import com.example.ui.viewmodel.TelegramStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class SwingPulseUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `LockScreen setup mode creates and confirms 4-digit PIN`() {
+        var createdPin = ""
+        composeRule.setContent {
+            SwingPulseTheme {
+                LockScreen(
+                    preferences = AppPreferences(pinHash = "", pinSalt = ""),
+                    failedAttempts = 0,
+                    lockoutRemainingSec = 0,
+                    onSetupPin = { createdPin = it },
+                    onVerifyPin = { false },
+                    onBiometricSuccess = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("Create a 4-digit vault PIN").assertIsDisplayed()
+        listOf("1", "2", "3", "4").forEach { d ->
+            composeRule.onNodeWithTag("pin_key_$d").performClick()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Confirm your 4-digit PIN").assertIsDisplayed()
+        listOf("1", "2", "3", "4").forEach { d ->
+            composeRule.onNodeWithTag("pin_key_$d").performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals("1234", createdPin)
+    }
+
+    @Test
+    fun `PulseScreen renders market health, refresh control, and AI brief button`() {
+        var refreshed = false
+        composeRule.setContent {
+            SwingPulseTheme {
+                PulseScreen(
+                    market = MarketUniverse.NSE,
+                    breadth = MarketCatalog.breadthSnapshot(MarketUniverse.NSE),
+                    sectors = MarketCatalog.sectors(MarketUniverse.NSE),
+                    leaders = MarketCatalog.stocksFor(MarketUniverse.NSE),
+                    latestSignal = null,
+                    unreadSignals = 0,
+                    briefState = AiTextState.Idle,
+                    onRefreshLive = { refreshed = true },
+                    onSelectMarket = {},
+                    onGenerateBrief = {},
+                    onOpenStock = {},
+                    onOpenSignalsTab = {},
+                    onOpenRrgTab = {},
+                    onLockNow = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SwingPulse").assertIsDisplayed()
+        composeRule.onNodeWithTag("refresh_live_market_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(refreshed)
+        composeRule.onNodeWithTag("generate_pulse_brief_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ScreenerScreen supports convergence board, sector lens, and 35+ scanner categories`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                ScreenerScreen(
+                    market = MarketUniverse.NSE,
+                    filter = ScreenerFilter(),
+                    stocks = MarketCatalog.stocksFor(MarketUniverse.NSE),
+                    watchlist = emptySet(),
+                    aiScreenerStatus = AiTextState.Idle,
+                    onSelectMarket = {},
+                    onUpdateFilter = {},
+                    onTogglePattern = {},
+                    onResetFilters = {},
+                    onRunAiScreener = {},
+                    onToggleWatchlist = {},
+                    onOpenStock = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("view_mode_convergence").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("view_mode_sector_lens").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("scanner_cat_candles").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Bullish Engulfing").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `RrgScreen renders quadrant map and sector table`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                RrgScreen(
+                    market = MarketUniverse.NSE,
+                    sectors = MarketCatalog.sectors(MarketUniverse.NSE),
+                    rotationBriefState = AiTextState.Idle,
+                    onSelectMarket = {},
+                    onGenerateRotationBrief = {},
+                    onDrillDownSector = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Sector Rotation (RRG)").assertIsDisplayed()
+        composeRule.onNodeWithTag("rrg_list").performScrollToNode(hasText("Defence & Aero"))
+        composeRule.onNodeWithText("Defence & Aero").assertIsDisplayed()
+    }
+
+    @Test
+    fun `SignalsScreen shows bot status and Paste and Audit action`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                SignalsScreen(
+                    preferences = AppPreferences(),
+                    signals = emptyList(),
+                    telegramStatus = TelegramStatus.Disconnected,
+                    isAuditing = false,
+                    auditError = null,
+                    onSyncNow = {},
+                    onToggleAutoPoll = {},
+                    onSubmitManualSignal = { _, _ -> },
+                    onMarkRead = {},
+                    onMarkAllRead = {},
+                    onDeleteSignal = {},
+                    onLogToJournal = {},
+                    onOpenSettings = {},
+                    onDismissAuditError = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Telegram Signal Auditor").assertIsDisplayed()
+        composeRule.onNodeWithTag("paste_signal_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ScreenerScreen opens MarketLens query builder and shows preset screens`() {
+        var appliedFormula = ""
+        composeRule.setContent {
+            SwingPulseTheme {
+                ScreenerScreen(
+                    market = MarketUniverse.NSE,
+                    filter = ScreenerFilter(),
+                    stocks = MarketCatalog.stocksFor(MarketUniverse.NSE),
+                    watchlist = emptySet(),
+                    aiScreenerStatus = AiTextState.Idle,
+                    onSelectMarket = {},
+                    onUpdateFilter = { updater -> appliedFormula = updater(ScreenerFilter()).formulaQuery },
+                    onTogglePattern = {},
+                    onResetFilters = {},
+                    onRunAiScreener = {},
+                    onToggleWatchlist = {},
+                    onOpenStock = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("scanner_cat_marketlens").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Growth at a Discount").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("export_csv_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_formula_builder_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("MarketLens Query Builder").assertIsDisplayed()
+        composeRule.onNodeWithTag("formula_preset_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("apply_formula_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue("Expected formula containing 'PROMOTER >= 50', got '$appliedFormula'", appliedFormula.contains("PROMOTER >= 50"))
+    }
+
+    @Test
+    fun `ToolsScreen Risk Calc shows active stock context, source label, and logs plan to journal`() {
+        var loggedSymbol = ""
+        composeRule.setContent {
+            SwingPulseTheme {
+                com.example.ui.screens.ToolsScreen(
+                    initialSubTab = com.example.ui.screens.ToolsSubTab.CALC,
+                    onSubTabChanged = {},
+                    market = MarketUniverse.NSE,
+                    preferences = AppPreferences(),
+                    riskPrefill = com.example.ui.viewmodel.RiskCalcPrefill(),
+                    compareLeftSymbol = "HAL",
+                    compareRightSymbol = "BEL",
+                    onSelectCompare = { _, _ -> },
+                    selectedStrategy = MarketCatalog.strategyNames.first(),
+                    lookbackYears = 3,
+                    backtestResult = MarketCatalog.runBacktest(MarketCatalog.strategyNames.first(), 3),
+                    onChangeBacktest = { _, _ -> },
+                    journalTrades = emptyList(),
+                    onAddTrade = { loggedSymbol = it.symbol },
+                    onCloseTrade = { _, _ -> },
+                    onDeleteTrade = {},
+                    telegramStatus = TelegramStatus.Disconnected,
+                    onSaveTelegram = { _, _, _, _ -> },
+                    onSaveAlertRules = { _, _, _ -> },
+                    onSaveRiskProfile = {},
+                    onChangePin = {},
+                    onToggleBiometric = {},
+                    onSetAutoLock = {},
+                    onLockNow = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("HAL • Hindustan Aeronautics").assertIsDisplayed()
+        composeRule.onNodeWithText("EOD SETUP").assertIsDisplayed()
+        composeRule.onNodeWithTag("risk_calc_list").performScrollToNode(hasTestTag("calc_log_to_journal_button"))
+        composeRule.onNodeWithTag("calc_log_to_journal_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("HAL", loggedSymbol)
+    }
+
+    @Test
+    fun `FnoDeskTab renders NIFTY positioning, OI walls, and switches to Bull Call Spread`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                com.example.ui.screens.FnoDeskTab(
+                    market = MarketUniverse.NSE,
+                    profile = com.example.data.model.RiskProfile()
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("F&O Positioning").assertIsDisplayed()
+        composeRule.onNodeWithText("EOD SNAPSHOT").assertIsDisplayed()
+        composeRule.onNodeWithTag("fno_desk_list").performScrollToNode(hasTestTag("fno_strat_bull_call_spread"))
+        composeRule.onNodeWithTag("fno_strat_bull_call_spread").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Payoff & Risk Planner").assertIsDisplayed()
+    }
+
+    @Test
+    fun `RrgScreen switches cleanly from Sectors to Themes`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                RrgScreen(
+                    market = MarketUniverse.NSE,
+                    sectors = MarketCatalog.sectors(MarketUniverse.NSE),
+                    rotationBriefState = AiTextState.Idle,
+                    onSelectMarket = {},
+                    onGenerateRotationBrief = {},
+                    onDrillDownSector = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Sector Rotation (RRG)").assertIsDisplayed()
+        composeRule.onNodeWithTag("rrg_mode_themes").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Theme Rotation (RRG)").assertIsDisplayed()
+        composeRule.onNodeWithTag("rrg_tail_2w").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tap any bubble to inspect its 2-week rotation trail & quadrant persistence").assertIsDisplayed()
+    }
+}

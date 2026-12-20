@@ -1,0 +1,554 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import com.example.data.local.AppDatabase
+import com.example.data.local.AppPreferences
+import com.example.data.local.EventRiskLevel
+import com.example.data.local.MarketCatalog
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.TradeCostsAndEvents
+import com.example.data.model.AuditVerdict
+import com.example.data.model.MarketUniverse
+import com.example.data.model.SignalDirection
+import com.example.data.model.TelegramMetaEntity
+import com.example.data.model.TelegramSignalEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.nio.charset.Charset
+
+private const val DESK_TAG = "MultiAgentDesk"
+
+enum class AgentStage(val shortName: String) {
+    READER("Reader"),
+    ANALYST("Analyst"),
+    RISK_AUDITOR("Risk"),
+    COMMANDER("Commander")
+}
+
+data class AgentSyncReport(
+    val messagesScanned: Int = 0,
+    val attachmentsAnalyzed: Int = 0,
+    val signalsCreated: Int = 0,
+    val lastError: String? = null,
+    val agentTrace: String = ""
+)
+
+data class AttachmentPayload(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
+
+/**
+ * Autonomous 4-Agent Signal Desk:
+ * - Agent 1 (Reader): Parses raw text, captions, CSV/TXT files, PDFs, and chart screenshots (multimodal Gemini).
+ * - Agent 2 (Analyst): Cross-checks extracted ticker against MarketCatalog, Regime, RS, Stage & Event Risk.
+ * - Agent 3 (Risk Auditor): Enforces SL/TP geometry, Net R:R, hype checks, position sizing & AI strict audit.
+ * - Agent 4 (Commander): Finalizes verdict, persists to Room, records 4-agent trace & fires alerts.
+ */
+object MultiAgentSignalDesk {
+
+    private val textExtensions = setOf("txt", "csv", "md", "tsv", "log", "json")
+
+    fun inferMimeType(fileName: String?, explicitMime: String?): String {
+        val cleanMime = explicitMime?.trim()?.lowercase().orEmpty()
+        if (cleanMime.isNotBlank() && cleanMime != "application/octet-stream") return cleanMime
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return when (ext) {
+            "pdf" -> "application/pdf"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "csv" -> "text/csv"
+            "md" -> "text/markdown"
+            "json" -> "application/json"
+            "txt", "tsv", "log" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    fun isSupportedAttachment(fileName: String?, mimeType: String?): Boolean {
+        val mime = inferMimeType(fileName, mimeType)
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return mime == "application/pdf" ||
+            mime.startsWith("image/") ||
+            mime.startsWith("text/") ||
+            mime == "application/json" ||
+            ext in textExtensions
+    }
+
+    fun isTextLikeAttachment(fileName: String?, mimeType: String?): Boolean {
+        val mime = inferMimeType(fileName, mimeType)
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return mime.startsWith("text/") || mime == "application/json" || ext in textExtensions
+    }
+
+    fun shouldDownloadAttachmentsOnNetwork(
+        allowAttachments: Boolean,
+        wifiOnly: Boolean,
+        isUnmeteredNetwork: Boolean
+    ): Boolean = allowAttachments && (!wifiOnly || isUnmeteredNetwork)
+
+    fun isUnmeteredNetwork(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /** Formats a deterministic 4-agent execution trace stored with each audited signal. */
+    fun buildAgentTrace(
+        readerNote: String,
+        analystMatched: Boolean,
+        riskScore: Int,
+        verdict: AuditVerdict,
+        aiUsed: Boolean
+    ): String {
+        val mode = if (aiUsed) "AI" else "Quant"
+        return "A1 Reader($readerNote) -> A2 Analyst(${if (analystMatched) "Matched" else "Unlisted"}) -> A3 Risk($riskScore/100 $mode) -> A4 Cmd(${verdict.name})"
+    }
+
+    /** Extracts a human-friendly fallback signal list from multi-line text/CSV when AI is unavailable. */
+    fun fallbackExtractSignals(rawText: String): List<ExtractedTradeSignal> {
+        val blocks = rawText.split(Regex("""\n\s*\n+"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val candidates = if (blocks.size > 1) blocks else rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val fromChunks = candidates.mapNotNull { chunk ->
+            if (!SignalParser.looksLikeTradingSignal(chunk)) return@mapNotNull null
+            val p = SignalParser.parse(chunk)
+            if (p.symbol == "UNKNOWN" && p.entryPrice <= 0.0) return@mapNotNull null
+            ExtractedTradeSignal(
+                symbol = p.symbol,
+                direction = p.direction.name,
+                entryPrice = p.entryPrice,
+                stopLoss = p.stopLoss,
+                target1 = p.target1,
+                target2 = p.target2,
+                timeframe = p.timeframe,
+                rationale = ""
+            )
+        }
+        if (fromChunks.isNotEmpty()) return fromChunks.take(8)
+        if (!SignalParser.looksLikeTradingSignal(rawText)) return emptyList()
+        val single = SignalParser.parse(rawText)
+        return listOf(
+            ExtractedTradeSignal(
+                symbol = single.symbol,
+                direction = single.direction.name,
+                entryPrice = single.entryPrice,
+                stopLoss = single.stopLoss,
+                target1 = single.target1,
+                target2 = single.target2,
+                timeframe = single.timeframe,
+                rationale = ""
+            )
+        )
+    }
+
+    /** Runs the full 4-Agent pipeline on a text message and/or attachment and saves resulting signals. */
+    suspend fun analyzeAndPersist(
+        context: Context,
+        rawText: String,
+        sourceChat: String,
+        telegramUpdateId: Long,
+        attachment: AttachmentPayload?,
+        prefs: AppPreferences,
+        defaultMarket: MarketUniverse,
+        aiRepo: AiRepository,
+        useAi: Boolean
+    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        val db = AppDatabase.getInstance(context)
+        val signalDao = db.signalDao()
+
+        val textBody = if (attachment != null && isTextLikeAttachment(attachment.fileName, attachment.mimeType)) {
+            attachment.bytes.toString(Charset.forName("UTF-8")).take(16_000)
+        } else null
+
+        val combinedRaw = buildString {
+            if (attachment != null) appendLine("[FILE: ${attachment.fileName}]")
+            if (rawText.isNotBlank()) appendLine(rawText.trim())
+            if (!textBody.isNullOrBlank()) appendLine(textBody.take(4000))
+        }.trim()
+
+        if (combinedRaw.isBlank() && attachment == null) return@withContext 0 to null
+
+        // ---- AGENT 1: READER & EXTRACTOR ----
+        var docSummary = ""
+        var readerWarning: String? = null
+        var extractionAiUsed = false
+        val extractedSignals: List<ExtractedTradeSignal> = if (useAi && (attachment != null || rawText.length > 180)) {
+            try {
+                val (summary, list) = aiRepo.extractSignalsFromAttachment(
+                    captionOrText = rawText,
+                    attachmentName = attachment?.fileName,
+                    mimeType = attachment?.let { inferMimeType(it.fileName, it.mimeType) },
+                    fileBytes = attachment?.bytes,
+                    decodedText = textBody
+                )
+                docSummary = summary
+                extractionAiUsed = true
+                list
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DESK_TAG, "Agent 1 extraction fallback: ${e.javaClass.simpleName}")
+                readerWarning = "Agent 1 AI offline (${e.javaClass.simpleName}); ran local parser."
+                val fallbackSource = listOfNotNull(rawText, textBody).joinToString("\n")
+                fallbackExtractSignals(fallbackSource)
+            }
+        } else {
+            val fallbackSource = listOfNotNull(rawText, textBody).joinToString("\n")
+            fallbackExtractSignals(fallbackSource)
+        }
+
+        if (extractedSignals.isEmpty()) {
+            return@withContext 0 to readerWarning
+        }
+
+        var savedCount = 0
+        var lastError: String? = readerWarning
+
+        for ((idx, item) in extractedSignals.withIndex()) {
+            // Build normalized signal text for Agent 3 & storage
+            val parsed = ParsedSignal(
+                symbol = item.symbol.uppercase().ifBlank { "UNKNOWN" },
+                direction = runCatching { SignalDirection.valueOf(item.direction.uppercase()) }
+                    .getOrDefault(SignalDirection.UNKNOWN),
+                entryPrice = item.entryPrice,
+                stopLoss = item.stopLoss,
+                target1 = item.target1,
+                target2 = item.target2,
+                timeframe = item.timeframe.uppercase().ifBlank { "SWING" }
+            )
+
+            // ---- AGENT 2: ANALYST ----
+            val matchedStock = MarketCatalog.findStock(parsed.symbol)
+            val targetMarket = matchedStock?.market ?: defaultMarket
+            val relevantBreadth = MarketCatalog.breadthSnapshot(targetMarket)
+            val eventRisk = matchedStock?.let { TradeCostsAndEvents.eventRiskForStock(it) }
+            val eventNote = if (eventRisk != null && eventRisk.level == EventRiskLevel.HIGH) {
+                "Event Risk: ${eventRisk.title}."
+            } else ""
+
+            // ---- AGENT 3: RISK AUDITOR ----
+            val auditSourceText = buildString {
+                if (item.rationale.isNotBlank()) appendLine(item.rationale)
+                appendLine(combinedRaw.take(2500))
+            }
+            val quant = SignalParser.computeQuantRisk(
+                rawMessage = auditSourceText,
+                parsed = parsed,
+                riskProfile = prefs.riskProfile,
+                breadth = relevantBreadth,
+                matchedStock = matchedStock
+            )
+
+            var finalSymbol = parsed.symbol
+            var finalDir = parsed.direction.name
+            var finalEntry = parsed.entryPrice
+            var finalSl = parsed.stopLoss
+            var finalTp1 = parsed.target1
+            var finalTp2 = parsed.target2
+            var finalVerdict = quant.verdict
+            var finalScore = quant.score
+            val finalFlags = quant.redFlags.toMutableList()
+            var finalSummary = quant.summary
+            var finalAlignment = quant.marketAlignment
+            var auditAiUsed = extractionAiUsed
+
+            if (eventRisk != null && eventRisk.level == EventRiskLevel.HIGH) {
+                finalFlags.add("Event Guard: ${eventRisk.title}")
+            }
+
+            if (useAi && extractedSignals.size <= 3) {
+                try {
+                    val aiAudit = aiRepo.auditTelegramSignal(
+                        rawMessage = auditSourceText,
+                        parsed = parsed,
+                        quant = quant,
+                        riskProfile = prefs.riskProfile,
+                        breadth = relevantBreadth,
+                        matchedStock = matchedStock
+                    )
+                    finalSymbol = aiAudit.symbol
+                    finalDir = aiAudit.direction
+                    if (aiAudit.entryPrice > 0) finalEntry = aiAudit.entryPrice
+                    if (aiAudit.stopLoss > 0) finalSl = aiAudit.stopLoss
+                    if (aiAudit.target1 > 0) finalTp1 = aiAudit.target1
+                    if (aiAudit.target2 > 0) finalTp2 = aiAudit.target2
+                    finalVerdict = aiAudit.verdict
+                    finalScore = aiAudit.auditScore
+                    finalFlags.clear()
+                    finalFlags.addAll(aiAudit.redFlags)
+                    if (eventRisk != null && eventRisk.level == EventRiskLevel.HIGH) {
+                        finalFlags.add("Event Guard: ${eventRisk.title}")
+                    }
+                    finalSummary = aiAudit.auditSummary
+                    finalAlignment = aiAudit.marketAlignment
+                    auditAiUsed = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(DESK_TAG, "Agent 3 AI audit fallback: ${e.javaClass.simpleName}")
+                    lastError = "Gemini audit unavailable; saved local quant audit."
+                }
+            }
+
+            // ---- AGENT 4: COMMANDER ----
+            val readerLabel = when {
+                attachment != null && extractionAiUsed -> "AI File"
+                attachment != null -> "File"
+                extractionAiUsed -> "AI Text"
+                else -> "Text"
+            }
+            val trace = buildAgentTrace(
+                readerNote = readerLabel,
+                analystMatched = matchedStock != null,
+                riskScore = finalScore,
+                verdict = finalVerdict,
+                aiUsed = auditAiUsed
+            )
+            val fullSummary = buildString {
+                if (docSummary.isNotBlank() && idx == 0 && attachment != null) {
+                    append(docSummary).append(" ")
+                }
+                append(finalSummary)
+            }
+            val fullAlignment = listOf(finalAlignment, eventNote, trace)
+                .filter { it.isNotBlank() }
+                .joinToString(" | ")
+
+            val riskPerShare = if (finalEntry > 0 && finalSl > 0) kotlin.math.abs(finalEntry - finalSl) else 0.0
+            val rewardPerShare = if (finalEntry > 0 && finalTp1 > 0) kotlin.math.abs(finalTp1 - finalEntry) else 0.0
+            val finalRr = if (riskPerShare > 0.0001 && rewardPerShare > 0) rewardPerShare / riskPerShare else 0.0
+
+            val shouldAlert = when (finalVerdict) {
+                AuditVerdict.PASS -> prefs.alertOnPass
+                AuditVerdict.CAUTION -> prefs.alertOnCaution
+                AuditVerdict.REJECT -> prefs.alertOnReject
+            }
+
+            val entity = TelegramSignalEntity(
+                telegramUpdateId = telegramUpdateId,
+                sourceChat = if (attachment != null) "$sourceChat • ${attachment.fileName}" else sourceChat,
+                rawMessage = combinedRaw.take(3500),
+                receivedAtMillis = System.currentTimeMillis(),
+                symbol = finalSymbol,
+                direction = finalDir,
+                entryPrice = finalEntry,
+                stopLoss = finalSl,
+                target1 = finalTp1,
+                target2 = finalTp2,
+                timeframe = parsed.timeframe,
+                riskRewardRatio = finalRr,
+                recommendedQty = quant.recommendedQty,
+                estimatedRiskAmount = quant.estimatedRiskAmount,
+                riskPctOfCapital = quant.riskPctOfCapital,
+                verdict = finalVerdict.name,
+                auditScore = finalScore,
+                redFlags = finalFlags.distinct().joinToString(" | "),
+                auditSummary = fullSummary,
+                marketAlignment = fullAlignment,
+                isAiAudited = auditAiUsed,
+                isRead = false,
+                alertSent = shouldAlert
+            )
+
+            signalDao.insertSignal(entity)
+            if (shouldAlert) {
+                SignalAlertNotifier.sendSignalAlert(context, entity, prefs.riskProfile.currencySymbol)
+            }
+            savedCount++
+        }
+
+        return@withContext savedCount to lastError
+    }
+
+    /**
+     * Fetches new Telegram updates (text, captions, PDFs, TXT/CSV files, chart screenshots)
+     * and runs the 4-Agent pipeline autonomously. Safe to invoke from both foreground ViewModel
+     * and background JobService.
+     */
+    suspend fun syncTelegramAndRunAgents(
+        context: Context,
+        tokenOverride: String? = null,
+        chatIdFilterOverride: String? = null,
+        allowAttachmentsOverride: Boolean? = null,
+        wifiOnlyOverride: Boolean? = null,
+        defaultMarket: MarketUniverse = MarketUniverse.NSE,
+        aiRepo: AiRepository = AiRepository(),
+        useAi: Boolean = true
+    ): AgentSyncReport = withContext(Dispatchers.IO) {
+        val prefs = PreferencesRepository(context).preferencesFlow.first()
+        val token = tokenOverride?.takeIf { it.isNotBlank() } ?: prefs.telegramBotToken
+        if (token.isBlank()) return@withContext AgentSyncReport(lastError = "No Telegram Bot Token configured.")
+
+        val filterRaw = chatIdFilterOverride ?: prefs.telegramChatIdFilter
+        val allowAttachments = allowAttachmentsOverride ?: prefs.analyzeAttachments
+        val wifiOnly = wifiOnlyOverride ?: prefs.wifiOnlySync
+        val unmetered = isUnmeteredNetwork(context)
+        val canDownloadFiles = shouldDownloadAttachmentsOnNetwork(allowAttachments, wifiOnly, unmetered)
+        val db = AppDatabase.getInstance(context)
+        val metaDao = db.telegramMetaDao()
+        val offset = metaDao.getLastOffset()
+
+        val response = TelegramClient.getUpdates(
+            token = token,
+            offset = offset?.let { it + 1L },
+            limit = 25,
+            timeout = 0
+        )
+        if (!response.ok) {
+            return@withContext AgentSyncReport(lastError = response.description ?: "getUpdates failed")
+        }
+
+        val updates = response.result.orEmpty()
+        val allowedChats = filterRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        var maxOffset = offset ?: 0L
+        var scanned = 0
+        var attachmentsCount = 0
+        var skippedFilesOnMobile = 0
+        var created = 0
+        var lastError: String? = null
+
+        for (upd in updates) {
+            if (upd.updateId > maxOffset) maxOffset = upd.updateId
+            val msg = upd.effectiveMessage() ?: continue
+            scanned++
+
+            val chatIdStr = msg.chat?.id?.toString().orEmpty()
+            val chatTitle = msg.chat?.title ?: msg.chat?.username?.let { "@$it" }
+                ?: msg.chat?.firstName ?: "Telegram Chat"
+
+            if (allowedChats.isNotEmpty() && allowedChats.none {
+                    chatIdStr.equals(it, ignoreCase = true) ||
+                        msg.chat?.username.equals(it.removePrefix("@"), ignoreCase = true)
+                }
+            ) continue
+
+            val text = (msg.text ?: msg.caption).orEmpty().trim()
+            val hasSupportedMedia = (msg.document != null && isSupportedAttachment(msg.document.fileName, msg.document.mimeType)) ||
+                msg.bestPhotoUnder() != null
+            val attachment: AttachmentPayload? = if (canDownloadFiles) {
+                downloadAttachmentIfSupported(token, msg)
+            } else {
+                if (allowAttachments && wifiOnly && !unmetered && hasSupportedMedia) {
+                    skippedFilesOnMobile++
+                }
+                null
+            }
+            if (attachment != null) attachmentsCount++
+
+            if (attachment == null && text.isBlank()) continue
+            if (attachment == null && !SignalParser.looksLikeTradingSignal(text)) continue
+
+            val (added, err) = analyzeAndPersist(
+                context = context,
+                rawText = text,
+                sourceChat = chatTitle,
+                telegramUpdateId = upd.updateId,
+                attachment = attachment,
+                prefs = prefs,
+                defaultMarket = defaultMarket,
+                aiRepo = aiRepo,
+                useAi = useAi
+            )
+            created += added
+            if (!err.isNullOrBlank()) lastError = err
+        }
+
+        if (updates.isNotEmpty()) {
+            metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
+        }
+
+        if (prefs.autoGenerateSignals) {
+            val (genCount, genNote) = AppSignalGenerator.generateAndPersistSignals(
+                context = context,
+                market = defaultMarket,
+                prefs = prefs,
+                maxCount = 3,
+                aiRepo = aiRepo,
+                useAiEnrichment = useAi
+            )
+            created += genCount
+            if (!genNote.isNullOrBlank() && lastError.isNullOrBlank()) lastError = genNote
+        }
+
+        if (prefs.autoGenerateFnoSignals) {
+            val (fnoCount, fnoNote) = FnoSignalGenerator.generateAndPersistFnoSignals(
+                context = context,
+                market = defaultMarket,
+                prefs = prefs,
+                maxCount = 3
+            )
+            created += fnoCount
+            if (!fnoNote.isNullOrBlank() && lastError.isNullOrBlank()) lastError = fnoNote
+        }
+
+        if (created > 0 && prefs.signalRetentionCap > 0) {
+            db.signalDao().pruneOldReadSignals(prefs.signalRetentionCap)
+        }
+
+        val traceNote = if (skippedFilesOnMobile > 0) {
+            "Scanned $scanned msgs • $attachmentsCount files ($skippedFilesOnMobile skipped: Wi-Fi only) • $created signals"
+        } else {
+            "Scanned $scanned msgs • $attachmentsCount files • $created signals"
+        }
+
+        AgentSyncReport(
+            messagesScanned = scanned,
+            attachmentsAnalyzed = attachmentsCount,
+            signalsCreated = created,
+            lastError = lastError,
+            agentTrace = traceNote
+        )
+    }
+
+    private suspend fun downloadAttachmentIfSupported(token: String, msg: TgMessage): AttachmentPayload? {
+        // 1. Document (PDF, CSV, TXT, MD, JSON, or image sent as file)
+        val doc = msg.document
+        if (doc != null && doc.fileId.isNotBlank() && isSupportedAttachment(doc.fileName, doc.mimeType)) {
+            if (doc.fileSize <= 0L || doc.fileSize <= TelegramClient.MAX_ATTACHMENT_BYTES) {
+                return runCatching {
+                    val fileResp = TelegramClient.getFile(token, doc.fileId)
+                    val path = fileResp.result?.filePath ?: return null
+                    val bytes = TelegramClient.downloadFileBytes(token, path)
+                    AttachmentPayload(
+                        fileName = doc.fileName ?: "attachment",
+                        mimeType = inferMimeType(doc.fileName, doc.mimeType),
+                        bytes = bytes
+                    )
+                }.onFailure {
+                    Log.w(DESK_TAG, "Document download failed: ${it.javaClass.simpleName}")
+                }.getOrNull()
+            }
+        }
+
+        // 2. Photo / chart screenshot
+        val photo = msg.bestPhotoUnder()
+        if (photo != null) {
+            return runCatching {
+                val fileResp = TelegramClient.getFile(token, photo.fileId)
+                val path = fileResp.result?.filePath ?: return null
+                val bytes = TelegramClient.downloadFileBytes(token, path)
+                val ext = path.substringAfterLast('.', "jpg").lowercase()
+                val mime = if (ext == "png") "image/png" else "image/jpeg"
+                AttachmentPayload(
+                    fileName = "chart_${msg.messageId}.$ext",
+                    mimeType = mime,
+                    bytes = bytes
+                )
+            }.onFailure {
+                Log.w(DESK_TAG, "Photo download failed: ${it.javaClass.simpleName}")
+            }.getOrNull()
+        }
+
+        return null
+    }
+}

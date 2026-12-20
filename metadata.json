@@ -1,0 +1,6 @@
+{
+  "name": "SwingPulse",
+  "description": "Swing trading scanner, market strength analytics, sector rotation RRG, biometric and PIN lock, and automated Telegram trading signal auditor with risk analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

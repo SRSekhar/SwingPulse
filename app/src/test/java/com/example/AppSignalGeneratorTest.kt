@@ -1,0 +1,102 @@
+package com.example
+
+import com.example.data.local.FnoCatalog
+import com.example.data.local.MarketCatalog
+import com.example.data.model.MarketUniverse
+import com.example.data.model.RiskProfile
+import com.example.data.remote.APP_SIGNAL_PREFIX
+import com.example.data.remote.AppSignalGenerator
+import com.example.data.remote.FNO_SIGNAL_PREFIX
+import com.example.data.remote.FnoSignalGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
+
+class AppSignalGeneratorTest {
+
+    @Test
+    fun generatesCompleteValidSwingSignalsWithRiskAndCharges() {
+        val profile = RiskProfile(
+            accountCapital = 500_000.0,
+            maxRiskPctPerTrade = 1.0,
+            minRewardRiskRatio = 2.0,
+            maxSinglePositionPct = 20.0
+        )
+        val candidates = AppSignalGenerator.buildCompleteCandidates(
+            stocks = MarketCatalog.allStocks,
+            market = MarketUniverse.NSE,
+            riskProfile = profile,
+            maxCount = 5
+        )
+        assertTrue("Expected at least 1 generated NSE setup", candidates.isNotEmpty())
+        candidates.forEach { c ->
+            assertTrue("${c.stock.symbol} stop must be below entry", c.stopLoss < c.entryPrice)
+            assertTrue("${c.stock.symbol} TP1 must be above entry", c.target1 > c.entryPrice)
+            assertTrue("${c.stock.symbol} TP2 must be above TP1", c.target2 >= c.target1)
+            assertTrue("${c.stock.symbol} source must be app-generated", c.sourceLabel.startsWith(APP_SIGNAL_PREFIX))
+            assertTrue("${c.stock.symbol} trace must include all 4 agents", c.alignment.contains("A1 Reader(") && c.alignment.contains("A4 Cmd("))
+            assertTrue("${c.stock.symbol} checklist must include charges and invalidation", c.planChecklist.contains("Charges & Net R:R") && c.planChecklist.contains("Invalidation"))
+            assertTrue("${c.stock.symbol} net R:R should be positive", c.netRiskReward > 0.0)
+        }
+    }
+
+    @Test
+    fun generatesValidLotSizedFnoSignalsForNseAndUs() {
+        val profile = RiskProfile(
+            accountCapital = 500_000.0,
+            maxRiskPctPerTrade = 1.0,
+            minRewardRiskRatio = 2.0,
+            maxSinglePositionPct = 20.0
+        )
+        val closedSunday = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).apply {
+            set(2026, Calendar.DECEMBER, 20, 11, 0, 0) // Sunday
+        }.timeInMillis
+        val openWeekday = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).apply {
+            set(2026, Calendar.DECEMBER, 21, 11, 0, 0) // Monday 11:00 IST
+        }.timeInMillis
+
+        assertFalse("NSE should be closed on Sunday", FnoSignalGenerator.isMarketSessionOpen(MarketUniverse.NSE, closedSunday))
+        assertTrue("NSE should be open Monday 11:00 IST", FnoSignalGenerator.isMarketSessionOpen(MarketUniverse.NSE, openWeekday))
+
+        val nseLots = FnoCatalog.snapshotsFor(MarketUniverse.NSE).associate { it.symbol to it.lotSize }
+        assertEquals(65, nseLots["NIFTY"])
+        assertEquals(30, nseLots["BANKNIFTY"])
+        assertEquals(150, nseLots["HAL"])
+        assertTrue(FnoCatalog.snapshotsFor(MarketUniverse.NSE).all { it.expiryLabel.contains("Tue") })
+        val usLots = FnoCatalog.snapshotsFor(MarketUniverse.US).associate { it.symbol to it.lotSize }
+        assertEquals(100, usLots["SPY"])
+        assertEquals(100, usLots["NVDA"])
+
+        listOf(MarketUniverse.NSE, MarketUniverse.US).forEach { market ->
+            val snaps = FnoCatalog.snapshotsFor(market)
+            val generated = FnoSignalGenerator.buildFnoCandidates(
+                snapshots = snaps,
+                market = market,
+                riskProfile = profile,
+                maxCount = 4,
+                nowMillis = closedSunday
+            )
+            assertTrue("Expected F&O candidates for $market", generated.isNotEmpty())
+            generated.forEach { c ->
+                assertTrue("${c.contractSymbol} source must use F&O prefix", c.sourceLabel.startsWith(FNO_SIGNAL_PREFIX))
+                assertEquals("${c.contractSymbol} qty must align to lot size", 0, c.recommendedQty % c.lotSize)
+                assertTrue("${c.contractSymbol} must include positive statutory charges", c.estCharges > 0.0)
+                assertTrue("${c.contractSymbol} must label EOD snapshot", c.sourceLabel.contains("EOD"))
+                assertTrue("${c.contractSymbol} must warn when market closed", c.redFlags.any { it.contains("Market closed", ignoreCase = true) })
+                assertTrue("${c.contractSymbol} trace must include all 4 agents", c.alignment.contains("A1 Reader(") && c.alignment.contains("A4 Cmd("))
+                if (c.direction == "LONG") {
+                    assertTrue("${c.contractSymbol} LONG SL < Entry", c.stopLoss < c.entryPrice)
+                    assertTrue("${c.contractSymbol} LONG TP1 > Entry", c.target1 > c.entryPrice)
+                    assertTrue("${c.contractSymbol} LONG TP2 >= TP1", c.target2 >= c.target1)
+                } else {
+                    assertTrue("${c.contractSymbol} SHORT SL > Entry", c.stopLoss > c.entryPrice)
+                    assertTrue("${c.contractSymbol} SHORT TP1 < Entry", c.target1 < c.entryPrice)
+                    assertTrue("${c.contractSymbol} SHORT TP2 <= TP1", c.target2 <= c.target1)
+                }
+            }
+        }
+    }
+}
