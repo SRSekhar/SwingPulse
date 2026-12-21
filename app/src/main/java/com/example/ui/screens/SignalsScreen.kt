@@ -146,6 +146,16 @@ fun SignalsScreen(
         ProTradeDesk.calculatePortfolioHeat(journalTrades, preferences.riskProfile)
     }
     var hasNotifPermission by remember { mutableStateOf(SignalAlertNotifier.hasNotificationPermission(context)) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = SignalAlertNotifier.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasNotifPermission = granted }

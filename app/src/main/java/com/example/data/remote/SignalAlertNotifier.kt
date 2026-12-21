@@ -78,7 +78,7 @@ object SignalAlertNotifier {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_pulse)
             .setContentTitle(title)
             .setContentText(signal.auditSummary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -94,6 +94,8 @@ object SignalAlertNotifier {
             )
             true
         } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
             false
         }
     }
@@ -122,7 +124,7 @@ object SignalAlertNotifier {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_pulse)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -137,6 +139,8 @@ object SignalAlertNotifier {
             )
             true
         } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
             false
         }
     }
