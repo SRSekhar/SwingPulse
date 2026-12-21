@@ -408,4 +408,149 @@ class SwingPulseUiTest {
         composeRule.onNodeWithTag("order_gate_stalled_summary_chip").assertIsDisplayed()
         composeRule.onNodeWithTag("order_gate_fyers_blocked_message").assertIsDisplayed()
     }
+
+    @Test
+    fun `SignalsScreen collapses signal cards by default, keeps REJECT visible, and expands on tap`() {
+        val sampleSignals = listOf(
+            com.example.data.model.TelegramSignalEntity(
+                id = 10L,
+                sourceChat = "SwingPulse Desk",
+                rawMessage = "BUY HAL @ 4500 SL 4300 TP1 5000",
+                symbol = "HAL",
+                direction = "LONG",
+                entryPrice = 4500.0,
+                stopLoss = 4300.0,
+                target1 = 5000.0,
+                target2 = 5200.0,
+                timeframe = "Swing",
+                riskRewardRatio = 2.5,
+                recommendedQty = 10,
+                estimatedRiskAmount = 2000.0,
+                riskPctOfCapital = 1.0,
+                auditScore = 85,
+                verdict = "PASS",
+                auditSummary = "Strong VCP breakout above rising EMA20.",
+                marketAlignment = "Stage 2 leader",
+                redFlags = "",
+                isAiAudited = true,
+                isRead = false,
+                receivedAtMillis = 1_735_689_600_000L
+            ),
+            com.example.data.model.TelegramSignalEntity(
+                id = 11L,
+                sourceChat = "Noisy Channel",
+                rawMessage = "BUY XYZ NOW NO SL",
+                symbol = "XYZ",
+                direction = "LONG",
+                entryPrice = 250.0,
+                stopLoss = 0.0,
+                target1 = 300.0,
+                target2 = 0.0,
+                timeframe = "Swing",
+                riskRewardRatio = 0.0,
+                recommendedQty = 0,
+                estimatedRiskAmount = 0.0,
+                riskPctOfCapital = 0.0,
+                auditScore = 25,
+                verdict = "REJECT",
+                auditSummary = "Missing stop loss.",
+                marketAlignment = "",
+                redFlags = "Missing stop loss",
+                isAiAudited = false,
+                isRead = true,
+                receivedAtMillis = 1_735_689_600_000L
+            )
+        )
+        composeRule.setContent {
+            SwingPulseTheme {
+                SignalsScreen(
+                    preferences = AppPreferences(),
+                    signals = sampleSignals,
+                    telegramStatus = TelegramStatus.Disconnected,
+                    isAuditing = false,
+                    auditError = null,
+                    onSyncNow = {},
+                    onToggleAutoPoll = {},
+                    onSubmitManualSignal = { _, _ -> },
+                    onMarkRead = {},
+                    onMarkAllRead = {},
+                    onDeleteSignal = {},
+                    onLogToJournal = {},
+                    onOpenSettings = {},
+                    onDismissAuditError = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_10"))
+        composeRule.onNodeWithTag("signal_card_header_10").assertIsDisplayed()
+        composeRule.onNodeWithText("LONG HAL").assertIsDisplayed()
+        composeRule.onNodeWithText("Strong VCP breakout above rising EMA20.").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_card_details_10").assertDoesNotExist()
+
+        // Tap to expand
+        composeRule.onNodeWithTag("signal_card_header_10").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_details_10"))
+        composeRule.onNodeWithTag("signal_card_details_10").assertIsDisplayed()
+        composeRule.onNodeWithText("REC QTY").assertIsDisplayed()
+
+        // Tap again to collapse
+        composeRule.onNodeWithTag("signal_card_header_10").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signal_card_details_10").assertDoesNotExist()
+
+        // REJECT signal stays visible in ALL view
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_11"))
+        composeRule.onNodeWithTag("signal_card_header_11").assertIsDisplayed()
+        composeRule.onNodeWithText("LONG XYZ").assertIsDisplayed()
+    }
+
+    @Test
+    fun `SignalsScreen collapses bot status and 4-Agent Desk panels by default with quick actions visible`() {
+        composeRule.setContent {
+            SwingPulseTheme {
+                SignalsScreen(
+                    preferences = AppPreferences(
+                        autonomousBackgroundSync = true,
+                        analyzeAttachments = true,
+                        autoGenerateSignals = true
+                    ),
+                    signals = emptyList(),
+                    telegramStatus = TelegramStatus.Disconnected,
+                    isAuditing = false,
+                    auditError = null,
+                    onSyncNow = {},
+                    onToggleAutoPoll = {},
+                    onSubmitManualSignal = { _, _ -> },
+                    onMarkRead = {},
+                    onMarkAllRead = {},
+                    onDeleteSignal = {},
+                    onLogToJournal = {},
+                    onOpenSettings = {},
+                    onDismissAuditError = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        // Quick actions remain one tap away while drawers are collapsed
+        composeRule.onNodeWithTag("paste_signal_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("configure_bot_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("generate_signals_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("generate_fno_signals_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("analyze_file_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("bot_panel_details").assertDoesNotExist()
+        composeRule.onNodeWithTag("agent_desk_details").assertDoesNotExist()
+
+        // Expand bot panel
+        composeRule.onNodeWithTag("bot_panel_header").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bot_panel_details").assertIsDisplayed()
+
+        // Expand 4-Agent Desk panel
+        composeRule.onNodeWithTag("agent_desk_header").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("toggle_bg_sync"))
+        composeRule.onNodeWithTag("toggle_bg_sync").assertIsDisplayed()
+    }
 }

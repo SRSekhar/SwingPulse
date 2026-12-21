@@ -6,6 +6,13 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -67,14 +74,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.AppPreferences
@@ -167,6 +177,8 @@ fun SignalsScreen(
     }
 
     var filterMode by remember { mutableStateOf("ALL") }
+    var botPanelExpanded by rememberSaveable { mutableStateOf(false) }
+    var deskPanelExpanded by rememberSaveable { mutableStateOf(false) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showCloudNote by remember { mutableStateOf(false) }
 
@@ -190,7 +202,7 @@ fun SignalsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("signals_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -282,7 +294,7 @@ fun SignalsScreen(
             }
         }
 
-        // Telegram Connection Status Card
+        // Compact Telegram Connection Status Card (tap header for auto-poll & details)
         item {
             val statusColor = when (telegramStatus) {
                 is TelegramStatus.Connected -> EmeraldPrimary
@@ -290,9 +302,19 @@ fun SignalsScreen(
                 is TelegramStatus.Error -> CrimsonRisk
                 TelegramStatus.Disconnected -> TextMuted
             }
+            val botChevronRotation by animateFloatAsState(
+                targetValue = if (botPanelExpanded) 180f else 0f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "bot_panel_chevron"
+            )
             GlassCard(borderColor = statusColor.copy(alpha = 0.45f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { botPanelExpanded = !botPanelExpanded }
+                        .padding(vertical = 2.dp)
+                        .testTag("bot_panel_header"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -301,38 +323,69 @@ fun SignalsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(statusColor))
-                        Column {
-                            Text(
-                                text = when (telegramStatus) {
-                                    is TelegramStatus.Connected -> "Connected • ${telegramStatus.botUsername}"
-                                    is TelegramStatus.Connecting -> "Verifying Telegram bot..."
-                                    is TelegramStatus.Error -> "Telegram Error"
-                                    TelegramStatus.Disconnected -> "Telegram Bot Not Configured"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(statusColor))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = when (telegramStatus) {
+                                        is TelegramStatus.Connected -> telegramStatus.botUsername
+                                        is TelegramStatus.Connecting -> "Verifying bot..."
+                                        is TelegramStatus.Error -> "Telegram Error"
+                                        TelegramStatus.Disconnected -> "Bot Not Configured"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (preferences.hasTelegramToken && preferences.telegramAutoPoll) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = EmeraldDim.copy(alpha = 0.6f)
+                                    ) {
+                                        Text(
+                                            "POLL ${preferences.telegramPollIntervalSec}s",
+                                            style = MonoNumberStyle.copy(fontSize = 9.sp),
+                                            color = EmeraldBright,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = when (telegramStatus) {
                                     is TelegramStatus.Connected -> telegramStatus.lastSyncLabel
                                     is TelegramStatus.Error -> telegramStatus.message
                                     is TelegramStatus.Connecting -> "Calling getMe..."
-                                    TelegramStatus.Disconnected -> "Add your Bot Token in Settings or paste a signal to audit."
+                                    TelegramStatus.Disconnected -> "Add Bot Token in Setup or paste a signal."
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = if (botPanelExpanded) 4 else 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    if (preferences.hasTelegramToken) {
-                        IconButton(onClick = onSyncNow, modifier = Modifier.testTag("telegram_sync_button")) {
-                            Icon(Icons.Rounded.Refresh, "Sync Telegram messages", tint = EmeraldBright)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (preferences.hasTelegramToken) {
+                            IconButton(onClick = onSyncNow, modifier = Modifier.testTag("telegram_sync_button")) {
+                                Icon(Icons.Rounded.Refresh, "Sync Telegram messages", tint = EmeraldBright)
+                            }
                         }
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = if (botPanelExpanded) "Collapse bot panel" else "Expand bot panel",
+                            tint = TextMuted,
+                            modifier = Modifier.size(20.dp).rotate(botChevronRotation)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -345,8 +398,8 @@ fun SignalsScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color(0xFF0A101D))
                     ) {
                         Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Paste & Audit", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Paste & Audit", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onOpenSettings,
@@ -355,214 +408,159 @@ fun SignalsScreen(
                         border = BorderStroke(1.dp, BorderHairline)
                     ) {
                         Icon(Icons.Rounded.Send, null, tint = CyanSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Bot Setup", color = CyanSecondary)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Bot Setup", color = CyanSecondary, maxLines = 1)
                     }
                 }
 
-                if (preferences.hasTelegramToken) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                AnimatedVisibility(
+                    visible = botPanelExpanded,
+                    enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                    exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut()
+                ) {
+                    if (preferences.hasTelegramToken) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .testTag("bot_panel_details"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Auto-poll every ${preferences.telegramPollIntervalSec}s while active",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            Switch(
+                                checked = preferences.telegramAutoPoll,
+                                onCheckedChange = onToggleAutoPoll,
+                                colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary)
+                            )
+                        }
+                    } else {
                         Text(
-                            "Auto-poll every ${preferences.telegramPollIntervalSec}s while active",
+                            text = "Tap Bot Setup to link a Telegram bot token for live channel polling, or use Paste & Audit anytime.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        Switch(
-                            checked = preferences.telegramAutoPoll,
-                            onCheckedChange = onToggleAutoPoll,
-                            colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary)
+                            color = TextSecondary,
+                            modifier = Modifier.padding(top = 8.dp).testTag("bot_panel_details")
                         )
                     }
                 }
             }
         }
 
-        // Autonomous 4-Agent Desk Card (24x7 BG Sync + Multimodal File Reader)
+        // Compact Autonomous 4-Agent Desk Card (tap header for toggles & agents)
         item {
+            val enabledSummary = remember(preferences) {
+                buildList {
+                    if (preferences.autonomousBackgroundSync) add("BG")
+                    if (preferences.analyzeAttachments) add("Files")
+                    if (preferences.wifiOnlySync) add("Wi-Fi")
+                    if (preferences.autoGenerateSignals) add("Stocks")
+                    if (preferences.autoGenerateFnoSignals) add("F&O")
+                }.joinToString(" • ").ifEmpty { "Paused • tap to configure" }
+            }
+            val deskChevronRotation by animateFloatAsState(
+                targetValue = if (deskPanelExpanded) 180f else 0f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "desk_panel_chevron"
+            )
             GlassCard(borderColor = VioletAccent.copy(alpha = 0.45f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { deskPanelExpanded = !deskPanelExpanded }
+                        .padding(vertical = 2.dp)
+                        .testTag("agent_desk_header"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.SmartToy, null, tint = VioletAccent)
-                        Column {
-                            Text("Autonomous 4-Agent Desk", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.SmartToy, null, tint = VioletAccent, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("4-Agent Desk", style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1)
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (preferences.autonomousBackgroundSync) EmeraldDim.copy(alpha = 0.6f) else SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (preferences.autonomousBackgroundSync) EmeraldPrimary.copy(alpha = 0.4f) else BorderHairline
+                                    )
+                                ) {
+                                    Text(
+                                        if (preferences.autonomousBackgroundSync) "BG ON" else "MANUAL",
+                                        style = MonoNumberStyle.copy(fontSize = 9.sp),
+                                        color = if (preferences.autonomousBackgroundSync) EmeraldBright else TextMuted,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                preferences.lastAutonomousSyncLabel,
+                                text = if (deskPanelExpanded) preferences.lastAutonomousSyncLabel else enabledSummary,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = EmeraldDim.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.4f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            "₹0 / Free Tier",
+                            if (deskPanelExpanded) "Hide" else "Toggles",
                             style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldBright,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            color = CyanSecondary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = if (deskPanelExpanded) "Collapse 4-Agent Desk" else "Expand 4-Agent Desk",
+                            tint = TextMuted,
+                            modifier = Modifier.size(20.dp).rotate(deskChevronRotation)
                         )
                     }
                 }
+
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("A1 Reader", "A2 Analyst", "A3 Risk", "A4 Commander").forEach { agent ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SurfaceElevated,
-                            border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = agent,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CyanSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("24x7 Background Sync (~15 min)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                        Text("Runs after app close & reboot (no PC needed)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    }
-                    Switch(
-                        checked = preferences.autonomousBackgroundSync,
-                        onCheckedChange = onToggleBackgroundSync,
-                        colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary),
-                        modifier = Modifier.testTag("toggle_bg_sync")
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Read Files & Chart Images", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                        Text("PDF, CSV, TXT, PNG/JPG via multimodal Gemini", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    }
-                    Switch(
-                        checked = preferences.analyzeAttachments,
-                        onCheckedChange = onToggleAnalyzeAttachments,
-                        colors = SwitchDefaults.colors(checkedTrackColor = VioletAccent),
-                        modifier = Modifier.testTag("toggle_attachments")
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            if (preferences.wifiOnlySync) "Wi-Fi Only (BG & Files)" else "Wi-Fi + Mobile Data Allowed",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary
-                        )
-                        Text(
-                            if (preferences.wifiOnlySync) "Waits for Wi-Fi; skips large files on mobile data"
-                            else "Syncs background & downloads files on mobile data too",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (preferences.wifiOnlySync) CyanSecondary else AmberCaution
-                        )
-                    }
-                    Switch(
-                        checked = preferences.wifiOnlySync,
-                        onCheckedChange = onToggleWifiOnly,
-                        colors = SwitchDefaults.colors(checkedTrackColor = CyanSecondary),
-                        modifier = Modifier.testTag("toggle_wifi_only")
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Generate Complete Setups", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                        Text("Adds top stock Entry/SL/TP1/TP2 setups on BG sweep", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    }
-                    Switch(
-                        checked = preferences.autoGenerateSignals,
-                        onCheckedChange = onToggleAutoGenerate,
-                        colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary),
-                        modifier = Modifier.testTag("toggle_auto_generate")
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Generate F&O Plans", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                        Text(
-                            FnoSignalGenerator.sessionStatusLabel(selectedMarket),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (FnoSignalGenerator.isMarketSessionOpen(selectedMarket)) EmeraldBright else AmberCaution
-                        )
-                    }
-                    Switch(
-                        checked = preferences.autoGenerateFnoSignals,
-                        onCheckedChange = onToggleAutoGenerateFno,
-                        colors = SwitchDefaults.colors(checkedTrackColor = CyanSecondary),
-                        modifier = Modifier.testTag("toggle_auto_generate_fno")
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = onGenerateSignalsNow,
                         enabled = !isAuditing,
                         modifier = Modifier.weight(1f).height(48.dp).testTag("generate_signals_button"),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color(0xFF0A101D))
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Stocks Now", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Stocks", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                     Button(
                         onClick = onGenerateFnoSignalsNow,
                         enabled = !isAuditing,
                         modifier = Modifier.weight(1f).height(48.dp).testTag("generate_fno_signals_button"),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = CyanSecondary, contentColor = Color(0xFF0A101D))
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("F&O Now", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("F&O", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     OutlinedButton(
                         onClick = {
                             filePickerLauncher.launch(
@@ -571,32 +569,179 @@ fun SignalsScreen(
                         },
                         modifier = Modifier.weight(1f).height(48.dp).testTag("analyze_file_button"),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.55f))
                     ) {
-                        Icon(Icons.Rounded.UploadFile, null, tint = VioletAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Analyze File / Chart", color = VioletAccent, style = MaterialTheme.typography.labelMedium)
-                    }
-                    TextButton(
-                        onClick = { showCloudNote = !showCloudNote },
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Text(if (showCloudNote) "Hide Guide" else "Phone Off?", color = CyanSecondary, style = MaterialTheme.typography.labelSmall)
+                        Icon(Icons.Rounded.UploadFile, null, tint = VioletAccent, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("File", color = VioletAccent, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
-                AnimatedVisibility(visible = showCloudNote) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceElevated,
-                        border = BorderStroke(1.dp, BorderHairline),
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    ) {
-                        Text(
-                            "On-device sync runs 24x7 whenever your phone has internet (no PC required). For continuous forwarding when your phone is completely off or from channels you don't own, use a free-tier cloud relay (e.g., Oracle Always Free VM or Render/Koyeb worker running a Telethon forwarder to this bot).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            modifier = Modifier.padding(10.dp)
-                        )
+
+                AnimatedVisibility(
+                    visible = deskPanelExpanded,
+                    enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                    exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag("agent_desk_details")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("A1 Reader", "A2 Analyst", "A3 Risk", "A4 Commander").forEach { agent ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = SurfaceElevated,
+                                        border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.35f))
+                                    ) {
+                                        Text(
+                                            text = agent,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CyanSecondary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = EmeraldDim.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    "₹0 Free",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldBright,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("24x7 Background Sync (~15 min)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Text("Runs after app close & reboot (no PC needed)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                            Switch(
+                                checked = preferences.autonomousBackgroundSync,
+                                onCheckedChange = onToggleBackgroundSync,
+                                colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary),
+                                modifier = Modifier.testTag("toggle_bg_sync")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Read Files & Chart Images", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Text("PDF, CSV, TXT, PNG/JPG via multimodal Gemini", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                            Switch(
+                                checked = preferences.analyzeAttachments,
+                                onCheckedChange = onToggleAnalyzeAttachments,
+                                colors = SwitchDefaults.colors(checkedTrackColor = VioletAccent),
+                                modifier = Modifier.testTag("toggle_attachments")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (preferences.wifiOnlySync) "Wi-Fi Only (BG & Files)" else "Wi-Fi + Mobile Data Allowed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    if (preferences.wifiOnlySync) "Waits for Wi-Fi; skips large files on mobile data"
+                                    else "Syncs background & downloads files on mobile data too",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (preferences.wifiOnlySync) CyanSecondary else AmberCaution
+                                )
+                            }
+                            Switch(
+                                checked = preferences.wifiOnlySync,
+                                onCheckedChange = onToggleWifiOnly,
+                                colors = SwitchDefaults.colors(checkedTrackColor = CyanSecondary),
+                                modifier = Modifier.testTag("toggle_wifi_only")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Generate Complete Setups", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Text("Adds top stock Entry/SL/TP1/TP2 setups on BG sweep", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                            Switch(
+                                checked = preferences.autoGenerateSignals,
+                                onCheckedChange = onToggleAutoGenerate,
+                                colors = SwitchDefaults.colors(checkedTrackColor = EmeraldPrimary),
+                                modifier = Modifier.testTag("toggle_auto_generate")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Generate F&O Plans", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Text(
+                                    FnoSignalGenerator.sessionStatusLabel(selectedMarket),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (FnoSignalGenerator.isMarketSessionOpen(selectedMarket)) EmeraldBright else AmberCaution
+                                )
+                            }
+                            Switch(
+                                checked = preferences.autoGenerateFnoSignals,
+                                onCheckedChange = onToggleAutoGenerateFno,
+                                colors = SwitchDefaults.colors(checkedTrackColor = CyanSecondary),
+                                modifier = Modifier.testTag("toggle_auto_generate_fno")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { showCloudNote = !showCloudNote },
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(if (showCloudNote) "Hide Relay Guide" else "Phone Off? Setup Guide", color = CyanSecondary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        AnimatedVisibility(visible = showCloudNote) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SurfaceElevated,
+                                border = BorderStroke(1.dp, BorderHairline),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                            ) {
+                                Text(
+                                    "On-device sync runs 24x7 whenever your phone has internet (no PC required). For continuous forwarding when your phone is completely off or from channels you don't own, use a free-tier cloud relay (e.g., Oracle Always Free VM or Render/Koyeb worker running a Telethon forwarder to this bot).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -720,7 +865,8 @@ private fun SignalAuditCard(
     onSendToRiskCalc: () -> Unit = {},
     onLogToJournal: () -> Unit
 ) {
-    var expandedRaw by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(signal.id) { mutableStateOf(false) }
+    var expandedRaw by remember(signal.id) { mutableStateOf(false) }
     val flags = remember(signal.redFlags) {
         signal.redFlags.split("|").map { it.trim() }.filter { it.isNotEmpty() }
     }
@@ -729,190 +875,313 @@ private fun SignalAuditCard(
         AuditVerdict.CAUTION.name -> AmberCaution.copy(alpha = if (!signal.isRead) 0.7f else 0.35f)
         else -> CrimsonRisk.copy(alpha = if (!signal.isRead) 0.7f else 0.35f)
     }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "signal_chevron_rotation"
+    )
+    val isFno = signal.sourceChat.startsWith(FNO_SIGNAL_PREFIX) || signal.timeframe.startsWith("F&O")
 
     GlassCard(borderColor = borderCol) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        // Always-visible compact header & summary (tap to expand/collapse)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 2.dp)
+                .testTag("signal_card_header_${signal.id}")
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!signal.isRead) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(EmeraldPrimary))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!signal.isRead) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(EmeraldPrimary))
+                        }
+                        Text(
+                            text = "${signal.direction} ${signal.symbol}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (signal.isAiAudited) {
+                            Icon(Icons.Rounded.AutoAwesome, "AI Audited", tint = VioletAccent, modifier = Modifier.size(14.dp))
+                        }
                     }
                     Text(
-                        text = "${signal.direction} ${signal.symbol}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold
+                        text = "${signal.sourceChat} • ${signal.timeframe} • ${Fmt.timestamp(signal.receivedAtMillis)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (signal.isAiAudited) {
-                        Icon(Icons.Rounded.AutoAwesome, "AI Audited", tint = VioletAccent, modifier = Modifier.size(14.dp))
-                    }
                 }
-                Text(
-                    text = "${signal.sourceChat} • ${signal.timeframe} • ${Fmt.timestamp(signal.receivedAtMillis)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
-                )
-            }
-            VerdictBadge(verdict = signal.verdict, score = signal.auditScore)
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetricTile("ENTRY", if (signal.entryPrice > 0) Fmt.price(signal.entryPrice, currency) else "—", CyanSecondary, modifier = Modifier.weight(1f))
-            MetricTile("STOP", if (signal.stopLoss > 0) Fmt.price(signal.stopLoss, currency) else "MISSING", CrimsonRisk, modifier = Modifier.weight(1f))
-            MetricTile("TP1", if (signal.target1 > 0) Fmt.price(signal.target1, currency) else "—", EmeraldBright, modifier = Modifier.weight(1f))
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetricTile("R : R", if (signal.riskRewardRatio > 0) Fmt.ratio(signal.riskRewardRatio) else "—",
-                if (signal.riskRewardRatio >= 2.0) EmeraldBright else AmberCaution, modifier = Modifier.weight(1f))
-            val isFno = signal.sourceChat.startsWith(FNO_SIGNAL_PREFIX) || signal.timeframe.startsWith("F&O")
-            MetricTile("REC QTY", if (signal.recommendedQty > 0) "${signal.recommendedQty} ${if (isFno) "qty" else "sh"}" else "0", TextPrimary, modifier = Modifier.weight(1f))
-            MetricTile("MAX RISK", Fmt.money(signal.estimatedRiskAmount, currency),
-                subtext = "${"%.2f".format(signal.riskPctOfCapital)}% cap", modifier = Modifier.weight(1f))
-        }
-
-        val alignmentParts = remember(signal.marketAlignment) {
-            val idx = signal.marketAlignment.indexOf("A1 Reader(")
-            if (idx >= 0) {
-                signal.marketAlignment.substring(0, idx).trim().trimEnd('|').trim() to
-                    signal.marketAlignment.substring(idx).trim()
-            } else {
-                signal.marketAlignment to ""
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(signal.auditSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-        if (alignmentParts.first.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(alignmentParts.first, style = MaterialTheme.typography.labelSmall, color = CyanSecondary)
-        }
-        if (alignmentParts.second.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = SurfaceElevated,
-                border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    alignmentParts.second,
-                    style = MonoNumberStyle.copy(fontSize = 10.sp),
-                    color = VioletAccent,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                )
-            }
-        }
-
-        if (heatWarning != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = CrimsonDim.copy(alpha = 0.35f),
-                border = BorderStroke(1.dp, CrimsonRisk.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.WarningAmber, null, tint = CrimsonRisk, modifier = Modifier.size(14.dp))
-                    Text(heatWarning, style = MaterialTheme.typography.labelSmall, color = CrimsonRisk)
+                    VerdictBadge(verdict = signal.verdict, score = signal.auditScore)
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse signal details" else "Expand signal details",
+                        tint = TextMuted,
+                        modifier = Modifier.size(20.dp).rotate(chevronRotation)
+                    )
                 }
             }
-        }
 
-        if (flags.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = CrimsonDim.copy(alpha = 0.28f),
-                border = BorderStroke(1.dp, CrimsonRisk.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    flags.forEach { flag ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.WarningAmber, null, tint = AmberCaution, modifier = Modifier.size(13.dp))
-                            Text(flag, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            if (!expanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = SurfaceElevated.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, BorderHairline.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CompactLevelPair("E", if (signal.entryPrice > 0) compactLevelPrice(signal.entryPrice, currency) else "—", CyanSecondary)
+                            CompactLevelPair("SL", if (signal.stopLoss > 0) compactLevelPrice(signal.stopLoss, currency) else "NO SL", CrimsonRisk)
+                            CompactLevelPair("TP", if (signal.target1 > 0) compactLevelPrice(signal.target1, currency) else "—", EmeraldBright)
+                            if (signal.riskRewardRatio > 0) {
+                                CompactLevelPair(
+                                    "RR",
+                                    "${"%.1f".format(signal.riskRewardRatio)}",
+                                    if (signal.riskRewardRatio >= 2.0) EmeraldBright else AmberCaution
+                                )
+                            }
+                        }
+                        if (heatWarning != null || flags.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val warnColor = if (heatWarning != null) CrimsonRisk else AmberCaution
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = "Has warnings", tint = warnColor, modifier = Modifier.size(13.dp))
+                                if (flags.isNotEmpty()) {
+                                    Text(
+                                        text = "${flags.size}",
+                                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                        color = warnColor
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+                if (signal.auditSummary.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = signal.auditSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expandedRaw = !expandedRaw }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Expandable full audit breakdown & actions
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut()
         ) {
-            Text("Raw Telegram message", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-            Icon(
-                if (expandedRaw) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                null,
-                tint = TextMuted,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        AnimatedVisibility(visible = expandedRaw) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = SurfaceElevated,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Text(
-                    signal.rawMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-        }
+            Column(modifier = Modifier.fillMaxWidth().testTag("signal_card_details_${signal.id}")) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetricTile("ENTRY", if (signal.entryPrice > 0) Fmt.price(signal.entryPrice, currency) else "—", CyanSecondary, modifier = Modifier.weight(1f))
+                    MetricTile("STOP", if (signal.stopLoss > 0) Fmt.price(signal.stopLoss, currency) else "MISSING", CrimsonRisk, modifier = Modifier.weight(1f))
+                    MetricTile("TP1", if (signal.target1 > 0) Fmt.price(signal.target1, currency) else "—", EmeraldBright, modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetricTile(
+                        "R : R",
+                        if (signal.riskRewardRatio > 0) Fmt.ratio(signal.riskRewardRatio) else "—",
+                        if (signal.riskRewardRatio >= 2.0) EmeraldBright else AmberCaution,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile("REC QTY", if (signal.recommendedQty > 0) "${signal.recommendedQty} ${if (isFno) "qty" else "sh"}" else "0", TextPrimary, modifier = Modifier.weight(1f))
+                    MetricTile(
+                        "MAX RISK",
+                        Fmt.money(signal.estimatedRiskAmount, currency),
+                        subtext = "${"%.2f".format(signal.riskPctOfCapital)}% cap",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (signal.entryPrice > 0 && signal.stopLoss > 0) {
-                    TextButton(onClick = onLogToJournal) {
-                        Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp), tint = EmeraldBright)
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Journal", color = EmeraldBright, style = MaterialTheme.typography.labelMedium)
+                val alignmentParts = remember(signal.marketAlignment) {
+                    val idx = signal.marketAlignment.indexOf("A1 Reader(")
+                    if (idx >= 0) {
+                        signal.marketAlignment.substring(0, idx).trim().trimEnd('|').trim() to
+                            signal.marketAlignment.substring(idx).trim()
+                    } else {
+                        signal.marketAlignment to ""
                     }
-                    TextButton(
-                        onClick = onSendToRiskCalc,
-                        modifier = Modifier.testTag("signal_send_risk_calc_${signal.symbol.lowercase()}")
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(signal.auditSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                if (alignmentParts.first.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(alignmentParts.first, style = MaterialTheme.typography.labelSmall, color = CyanSecondary)
+                }
+                if (alignmentParts.second.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceElevated,
+                        border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.Calculate, null, modifier = Modifier.size(16.dp), tint = VioletAccent)
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Risk Calc", color = VioletAccent, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            alignmentParts.second,
+                            style = MonoNumberStyle.copy(fontSize = 10.sp),
+                            color = VioletAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
                     }
                 }
-                if (!signal.isRead) {
-                    TextButton(onClick = onMarkRead) {
-                        Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(16.dp), tint = CyanSecondary)
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Ack", color = CyanSecondary, style = MaterialTheme.typography.labelMedium)
+
+                if (heatWarning != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = CrimsonDim.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, CrimsonRisk.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, null, tint = CrimsonRisk, modifier = Modifier.size(14.dp))
+                            Text(heatWarning, style = MaterialTheme.typography.labelSmall, color = CrimsonRisk)
+                        }
                     }
                 }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Rounded.DeleteOutline, "Delete signal", tint = TextMuted)
+
+                if (flags.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CrimsonDim.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, CrimsonRisk.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            flags.forEach { flag ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Rounded.WarningAmber, null, tint = AmberCaution, modifier = Modifier.size(13.dp))
+                                    Text(flag, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { expandedRaw = !expandedRaw }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Raw Telegram message", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Icon(
+                        if (expandedRaw) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        if (expandedRaw) "Hide raw message" else "Show raw message",
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                AnimatedVisibility(visible = expandedRaw) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceElevated,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    ) {
+                        Text(
+                            signal.rawMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (signal.entryPrice > 0 && signal.stopLoss > 0) {
+                            TextButton(onClick = onLogToJournal) {
+                                Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp), tint = EmeraldBright)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Journal", color = EmeraldBright, style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = onSendToRiskCalc,
+                                modifier = Modifier.testTag("signal_send_risk_calc_${signal.symbol.lowercase()}")
+                            ) {
+                                Icon(Icons.Rounded.Calculate, null, modifier = Modifier.size(16.dp), tint = VioletAccent)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Risk Calc", color = VioletAccent, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        if (!signal.isRead) {
+                            TextButton(onClick = onMarkRead) {
+                                Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(16.dp), tint = CyanSecondary)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Ack", color = CyanSecondary, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.DeleteOutline, "Delete signal", tint = TextMuted)
+                    }
+                }
             }
         }
+    }
+}
+
+private fun compactLevelPrice(value: Double, currency: String): String =
+    if (value >= 100.0 && value % 1.0 == 0.0) Fmt.money(value, currency)
+    else Fmt.price(value, currency)
+
+@Composable
+private fun CompactLevelPair(label: String, value: String, valueColor: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = TextMuted, maxLines = 1)
+        Text(value, style = MonoNumberStyle.copy(fontSize = 10.5.sp), color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
