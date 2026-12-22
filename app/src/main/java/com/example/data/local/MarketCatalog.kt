@@ -245,6 +245,100 @@ object MarketCatalog {
 
     fun findStock(symbol: String): StockItem? = allStocks.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
 
+    /**
+     * Computes live market breadth metrics directly from live-refreshed stocks so UI & risk
+     * auditors never rely on stale hardcoded breadth snapshots when live data is available.
+     */
+    fun computeLiveBreadth(
+        market: MarketUniverse,
+        stocks: List<StockItem>,
+        liveIndices: List<IndexTicker>? = null,
+        liveLabel: String? = null
+    ): MarketBreadthSnapshot {
+        val base = breadthSnapshot(market)
+        val liveStocks = stocks.filter { it.market == market && it.isLiveData }
+        if (liveStocks.isEmpty()) {
+            return if (liveIndices != null && liveLabel != null) {
+                base.copy(
+                    indices = liveIndices,
+                    asOfLabel = liveLabel,
+                    isLiveData = liveLabel.startsWith("Live") || liveLabel.startsWith("NSE MCP") || liveLabel.startsWith("Yahoo")
+                )
+            } else base
+        }
+
+        val n = liveStocks.size.toDouble()
+        val above20 = ((liveStocks.count { it.price > it.ema20 } / n) * 100.0).roundToInt().coerceIn(0, 100)
+        val above50 = ((liveStocks.count { it.price > it.ema50 } / n) * 100.0).roundToInt().coerceIn(0, 100)
+        val above200 = ((liveStocks.count { it.price > it.ema200 } / n) * 100.0).roundToInt().coerceIn(0, 100)
+        val adv = liveStocks.count { it.changePct > 0.0 }
+        val dec = liveStocks.count { it.changePct < 0.0 }
+        val highs52 = liveStocks.count { it.distanceFrom52wHighPct >= -3.0 }
+        val lows52 = liveStocks.count { it.distanceFrom52wHighPct <= -30.0 }
+        val s1 = ((liveStocks.count { it.stage == StockStage.STAGE_1 } / n) * 100.0).roundToInt()
+        val s2 = ((liveStocks.count { it.stage == StockStage.STAGE_2 } / n) * 100.0).roundToInt()
+        val s3 = ((liveStocks.count { it.stage == StockStage.STAGE_3 } / n) * 100.0).roundToInt()
+        val s4 = (100 - s1 - s2 - s3).coerceAtLeast(0)
+        val up4 = liveStocks.count { it.changePct >= 4.0 }
+        val down4 = liveStocks.count { it.changePct <= -4.0 }
+        val advPct = ((adv.toDouble() / (adv + dec).coerceAtLeast(1)) * 100.0).roundToInt()
+        val health = (above50 * 0.40 + above200 * 0.25 + s2 * 0.20 + advPct * 0.15).roundToInt().coerceIn(0, 100)
+        val regime = when {
+            health >= 62 && above50 >= 55 -> MarketRegime.RISK_ON
+            health >= 40 -> MarketRegime.CAUTION
+            else -> MarketRegime.RISK_OFF
+        }
+        val effectiveLabel = liveLabel ?: liveStocks.first().lastUpdatedLabel
+        return base.copy(
+            asOfLabel = effectiveLabel,
+            healthScore = health,
+            regime = regime,
+            indices = liveIndices ?: base.indices,
+            pctAbove10Ema = above20,
+            pctAbove20Ema = above20,
+            pctAbove50Ema = above50,
+            pctAbove200Ema = above200,
+            advances = adv,
+            declines = dec,
+            new52wHighs = highs52,
+            new52wLows = lows52,
+            stage1Pct = s1,
+            stage2Pct = s2,
+            stage3Pct = s3,
+            stage4Pct = s4,
+            up4PctToday = up4,
+            down4PctToday = down4,
+            isLiveData = true
+        )
+    }
+
+    /** Updates sector returns, breadth, and advancing % from live constituent stocks when refreshed. */
+    fun computeLiveSectors(market: MarketUniverse, stocks: List<StockItem>): List<SectorRrgPoint> {
+        val baseSectors = sectors(market)
+        val liveStocks = stocks.filter { it.market == market && it.isLiveData }
+        if (liveStocks.isEmpty()) return baseSectors
+        return baseSectors.map { sec ->
+            val group = liveStocks.filter { it.sector.equals(sec.name, ignoreCase = true) }
+            if (group.isEmpty()) sec else {
+                val n = group.size.toDouble()
+                val avg1d = group.map { it.changePct }.average()
+                val avg1w = group.map { it.return1W }.average()
+                val avg1m = group.map { it.return1M }.average()
+                val avg3m = group.map { it.return3M }.average()
+                val b50 = ((group.count { it.price > it.ema50 } / n) * 100.0).roundToInt()
+                val adv = ((group.count { it.changePct >= 0.0 } / n) * 100.0).roundToInt()
+                sec.copy(
+                    return1D = (avg1d * 100.0).roundToInt() / 100.0,
+                    return1W = (avg1w * 100.0).roundToInt() / 100.0,
+                    return1M = (avg1m * 100.0).roundToInt() / 100.0,
+                    return3M = (avg3m * 100.0).roundToInt() / 100.0,
+                    breadthAbove50EmaPct = b50,
+                    advancingPct = adv
+                )
+            }
+        }
+    }
+
     private fun buildStocks(): List<StockItem> = listOf(
         makeStock("HAL", "Hindustan Aeronautics", "Defence & Aero", "Aerospace", MarketUniverse.NSE,
             4682.5, 3.12, 2.4, 845.0, 96, 95, 92, StockStage.STAGE_2, -1.8, 4490.0, 4285.0, 3810.0,

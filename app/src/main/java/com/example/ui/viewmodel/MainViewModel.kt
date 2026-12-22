@@ -106,6 +106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedMarket: StateFlow<MarketUniverse> = _selectedMarket.asStateFlow()
 
     private val _allStocks = MutableStateFlow(MarketCatalog.allStocks)
+    val allStocks: StateFlow<List<StockItem>> = _allStocks.asStateFlow()
     private val _liveIndicesByMarket = MutableStateFlow<Map<MarketUniverse, Pair<List<com.example.data.model.IndexTicker>, String>>>(emptyMap())
 
     private val _isRefreshingLive = MutableStateFlow(false)
@@ -116,23 +117,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val breadthSnapshot: StateFlow<MarketBreadthSnapshot> = combine(
         _selectedMarket,
-        _liveIndicesByMarket
-    ) { m, liveMap ->
-        val base = MarketCatalog.breadthSnapshot(m)
+        _liveIndicesByMarket,
+        _allStocks
+    ) { m, liveMap, stocks ->
         val liveEntry = liveMap[m]
-        if (liveEntry != null) {
-            base.copy(
-                indices = liveEntry.first,
-                asOfLabel = liveEntry.second,
-                isLiveData = liveEntry.second.startsWith("Live")
-            )
-        } else {
-            base
-        }
+        MarketCatalog.computeLiveBreadth(
+            market = m,
+            stocks = stocks,
+            liveIndices = liveEntry?.first,
+            liveLabel = liveEntry?.second
+        )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, MarketCatalog.breadthSnapshot(MarketUniverse.NSE))
 
-    val sectors: StateFlow<List<SectorRrgPoint>> = combine(_selectedMarket) { (m) ->
-        MarketCatalog.sectors(m)
+    val sectors: StateFlow<List<SectorRrgPoint>> = combine(_selectedMarket, _allStocks) { m, stocks ->
+        MarketCatalog.computeLiveSectors(m, stocks)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, MarketCatalog.sectors(MarketUniverse.NSE))
 
     // Screener & Watchlist
@@ -766,10 +764,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _stockAiState.value = AiTextState.Loading
             try {
+                val liveEntry = _liveIndicesByMarket.value[stock.market]
                 val final = aiRepo.streamStockResearch(
                     stock = stock,
                     question = question,
-                    breadth = MarketCatalog.breadthSnapshot(stock.market)
+                    breadth = MarketCatalog.computeLiveBreadth(
+                        market = stock.market,
+                        stocks = _allStocks.value,
+                        liveIndices = liveEntry?.first,
+                        liveLabel = liveEntry?.second
+                    )
                 ) { partial ->
                     _stockAiState.value = AiTextState.Streaming(partial)
                 }
@@ -1081,7 +1085,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 wifiOnlyOverride = prefs.wifiOnlySync,
                 defaultMarket = _selectedMarket.value,
                 aiRepo = aiRepo,
-                useAi = true
+                useAi = true,
+                stocksOverride = _allStocks.value
             )
             val err = report.lastError
             val isFatalTelegramErr = !err.isNullOrBlank() && (
@@ -1130,7 +1135,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefs = preferences.value,
                     defaultMarket = _selectedMarket.value,
                     aiRepo = aiRepo,
-                    useAi = true
+                    useAi = true,
+                    stocksOverride = _allStocks.value
                 )
                 if (!err.isNullOrBlank()) _signalAuditError.value = err
                 postMessage(if (count > 0) "4-Agent desk audited $count signal(s)" else "No actionable trade signal detected.")
@@ -1179,7 +1185,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefs = preferences.value,
                     defaultMarket = _selectedMarket.value,
                     aiRepo = aiRepo,
-                    useAi = true
+                    useAi = true,
+                    stocksOverride = _allStocks.value
                 )
                 if (!err.isNullOrBlank()) _signalAuditError.value = err
                 postMessage(
@@ -1207,8 +1214,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val prefs = preferences.value
             val parsed = SignalParser.parse(rawMessage)
-            val matchedStock = MarketCatalog.findStock(parsed.symbol)
-            val relevantBreadth = MarketCatalog.breadthSnapshot(matchedStock?.market ?: _selectedMarket.value)
+            val livePool = _allStocks.value
+            val matchedStock = livePool.firstOrNull { it.symbol.equals(parsed.symbol, ignoreCase = true) }
+                ?: MarketCatalog.findStock(parsed.symbol)
+            val targetMkt = matchedStock?.market ?: _selectedMarket.value
+            val liveIdx = _liveIndicesByMarket.value[targetMkt]
+            val relevantBreadth = MarketCatalog.computeLiveBreadth(targetMkt, livePool, liveIdx?.first, liveIdx?.second)
             val quant = SignalParser.computeQuantRisk(
                 rawMessage = rawMessage,
                 parsed = parsed,
@@ -1274,7 +1285,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 parsed = refinedParsed,
                 riskProfile = prefs.riskProfile,
                 breadth = relevantBreadth,
-                matchedStock = MarketCatalog.findStock(finalSymbol)
+                matchedStock = _allStocks.value.firstOrNull { it.symbol.equals(finalSymbol, ignoreCase = true) }
+                    ?: MarketCatalog.findStock(finalSymbol)
             )
 
             val shouldAlert = when (finalVerdict) {

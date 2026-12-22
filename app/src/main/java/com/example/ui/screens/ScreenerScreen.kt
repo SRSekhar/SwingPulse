@@ -104,6 +104,7 @@ fun ScreenerScreen(
     market: MarketUniverse,
     filter: ScreenerFilter,
     stocks: List<StockItem>,
+    breadth: com.example.data.model.MarketBreadthSnapshot? = null,
     watchlist: Set<String>,
     aiScreenerStatus: AiTextState,
     isRefreshingLive: Boolean = false,
@@ -501,6 +502,7 @@ fun ScreenerScreen(
                     items(data, key = { it.symbol }) { stock ->
                         StockScreenerCard(
                             stock = stock,
+                            breadth = breadth,
                             isWatched = stock.symbol in watchlist,
                             showConvergenceBadge = viewMode == ScreenerViewMode.CONVERGENCE,
                             onToggleWatch = { onToggleWatchlist(stock.symbol) },
@@ -546,6 +548,7 @@ fun ScreenerScreen(
 @Composable
 private fun StockScreenerCard(
     stock: StockItem,
+    breadth: com.example.data.model.MarketBreadthSnapshot?,
     isWatched: Boolean,
     showConvergenceBadge: Boolean,
     onToggleWatch: () -> Unit,
@@ -585,10 +588,10 @@ private fun StockScreenerCard(
                 ) {
                     RsRatingPill(stock.rsRating)
                     StageBadge(stock.stage)
-                    val dual = remember(stock) {
+                    val dual = remember(stock, breadth) {
                         com.example.data.local.ProTradeDesk.evaluateDualScores(
                             stock = stock,
-                            breadth = com.example.data.local.MarketCatalog.breadthSnapshot(stock.market),
+                            breadth = breadth ?: com.example.data.local.MarketCatalog.computeLiveBreadth(stock.market, listOf(stock)),
                             profile = com.example.data.model.RiskProfile()
                         )
                     }

@@ -153,4 +153,27 @@ class AppSignalGeneratorTest {
         )
         assertTrue("Mismatched stale pivot (7310 vs 3235) must be skipped", candidates.isEmpty())
     }
+
+    @Test
+    fun computeLiveBreadthAndSectorsReflectLiveStocks() {
+        val baseNse = MarketCatalog.stocksFor(MarketUniverse.NSE).take(4)
+        val liveMixed = listOf(
+            baseNse[0].copy(isLiveData = true, price = 100.0, ema20 = 110.0, ema50 = 120.0, ema200 = 130.0, changePct = -2.5, distanceFrom52wHighPct = -35.0, stage = com.example.data.model.StockStage.STAGE_4, lastUpdatedLabel = "NSE MCP • 11:00"),
+            baseNse[1].copy(isLiveData = true, price = 200.0, ema20 = 210.0, ema50 = 220.0, ema200 = 230.0, changePct = -1.2, distanceFrom52wHighPct = -32.0, stage = com.example.data.model.StockStage.STAGE_4, lastUpdatedLabel = "NSE MCP • 11:00"),
+            baseNse[2].copy(isLiveData = true, price = 300.0, ema20 = 290.0, ema50 = 280.0, ema200 = 270.0, changePct = 1.4, distanceFrom52wHighPct = -2.0, stage = com.example.data.model.StockStage.STAGE_2, lastUpdatedLabel = "NSE MCP • 11:00"),
+            baseNse[3].copy(isLiveData = true, price = 400.0, ema20 = 410.0, ema50 = 420.0, ema200 = 430.0, changePct = -0.8, distanceFrom52wHighPct = -20.0, stage = com.example.data.model.StockStage.STAGE_3, lastUpdatedLabel = "NSE MCP • 11:00")
+        )
+        val liveBreadth = MarketCatalog.computeLiveBreadth(MarketUniverse.NSE, liveMixed)
+        assertTrue(liveBreadth.isLiveData)
+        assertEquals(25, liveBreadth.pctAbove50Ema)
+        assertEquals(25, liveBreadth.pctAbove200Ema)
+        assertEquals(1, liveBreadth.advances)
+        assertEquals(3, liveBreadth.declines)
+        assertEquals(com.example.data.model.MarketRegime.RISK_OFF, liveBreadth.regime)
+        assertEquals("NSE MCP • 11:00", liveBreadth.asOfLabel)
+
+        val liveSectors = MarketCatalog.computeLiveSectors(MarketUniverse.NSE, liveMixed)
+        val defSector = liveSectors.firstOrNull { it.name == baseNse[0].sector }
+        assertTrue("Expected live sector update", defSector != null && defSector.return1D != MarketCatalog.sectors(MarketUniverse.NSE).first { it.name == baseNse[0].sector }.return1D)
+    }
 }

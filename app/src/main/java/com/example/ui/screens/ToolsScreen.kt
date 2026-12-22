@@ -136,7 +136,9 @@ fun ToolsScreen(
         com.example.data.local.SignalScorecardEngine.compute(emptyList(), 0L, emptyMap()),
     trackedSignals: List<com.example.data.model.TrackedSignalEntity> = emptyList(),
     isGradingSignals: Boolean = false,
-    onGradeSignalsNow: () -> Unit = {}
+    onGradeSignalsNow: () -> Unit = {},
+    allStocks: List<StockItem> = MarketCatalog.allStocks,
+    marketBreadth: com.example.data.model.MarketBreadthSnapshot? = null
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // Institutional Segmented Sub-tab Pill Strip
@@ -178,7 +180,15 @@ fun ToolsScreen(
         }
 
         when (initialSubTab) {
-            ToolsSubTab.CALC -> RiskCalculatorTab(market, preferences.riskProfile, riskPrefill, journalTrades, onAddTrade)
+            ToolsSubTab.CALC -> RiskCalculatorTab(
+                market = market,
+                profile = preferences.riskProfile,
+                prefill = riskPrefill,
+                journalTrades = journalTrades,
+                allStocks = allStocks,
+                marketBreadth = marketBreadth,
+                onAddTrade = onAddTrade
+            )
             ToolsSubTab.FNO -> FnoDeskTab(
                 market = market,
                 profile = preferences.riskProfile,
@@ -207,7 +217,7 @@ fun ToolsScreen(
                 currencySymbol = preferences.riskProfile.currencySymbol,
                 onGradeNow = onGradeSignalsNow
             )
-            ToolsSubTab.COMPARE -> ComparatorTab(market, compareLeftSymbol, compareRightSymbol, onSelectCompare)
+            ToolsSubTab.COMPARE -> ComparatorTab(market, compareLeftSymbol, compareRightSymbol, allStocks, onSelectCompare)
             ToolsSubTab.JOURNAL -> JournalTab(preferences.riskProfile.currencySymbol, journalTrades, onAddTrade, onCloseTrade, onDeleteTrade)
             ToolsSubTab.SETTINGS -> SettingsTab(
                 preferences = preferences,
@@ -234,12 +244,19 @@ private fun RiskCalculatorTab(
     profile: RiskProfile,
     prefill: RiskCalcPrefill,
     journalTrades: List<TradeJournalEntity>,
+    allStocks: List<StockItem>,
+    marketBreadth: com.example.data.model.MarketBreadthSnapshot?,
     onAddTrade: (TradeJournalEntity) -> Unit
 ) {
-    val marketStocks = remember(market) { MarketCatalog.stocksFor(market) }
+    val marketStocks = remember(market, allStocks) {
+        allStocks.filter { it.market == market }.ifEmpty { MarketCatalog.stocksFor(market) }
+    }
     val initialStock = remember(prefill, marketStocks) {
         if (prefill.symbol.isNotBlank()) {
-            MarketCatalog.findStock(prefill.symbol) ?: marketStocks.first()
+            marketStocks.firstOrNull { it.symbol.equals(prefill.symbol, ignoreCase = true) }
+                ?: allStocks.firstOrNull { it.symbol.equals(prefill.symbol, ignoreCase = true) }
+                ?: MarketCatalog.findStock(prefill.symbol)
+                ?: marketStocks.first()
         } else {
             marketStocks.first()
         }
@@ -249,7 +266,7 @@ private fun RiskCalculatorTab(
     var sourceLabel by remember(market, prefill.symbol) {
         mutableStateOf(
             when {
-                prefill.symbol.isNotBlank() && prefill.entry > 0 -> "FROM SCREENER"
+                prefill.symbol.isNotBlank() && prefill.entry > 0 -> "FROM SIGNAL"
                 initialStock.isLiveData -> "LIVE SETUP"
                 else -> "EOD SETUP"
             }
@@ -275,11 +292,26 @@ private fun RiskCalculatorTab(
             stopStr = "%.2f".format(prefill.stop)
             targetStr = "%.2f".format(prefill.target)
             isLong = prefill.entry >= prefill.stop
-            sourceLabel = "FROM SCREENER"
+            sourceLabel = "FROM SIGNAL"
         }
     }
 
-    val activeStock = remember(selectedSymbol) { MarketCatalog.findStock(selectedSymbol) }
+    val activeStock = remember(selectedSymbol, marketStocks, allStocks) {
+        marketStocks.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) }
+            ?: allStocks.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) }
+            ?: MarketCatalog.findStock(selectedSymbol)
+    }
+
+    // Refresh default setup levels automatically once live quotes arrive (never overwrite custom/signal inputs).
+    LaunchedEffect(activeStock?.symbol, activeStock?.isLiveData, activeStock?.pivotPrice) {
+        val live = activeStock ?: return@LaunchedEffect
+        if (live.isLiveData && sourceLabel == "EOD SETUP" && prefill.entry <= 0.0) {
+            entryStr = "%.2f".format(live.pivotPrice)
+            stopStr = "%.2f".format(live.stopLossSuggestion)
+            targetStr = "%.2f".format(live.targetSuggestion)
+            sourceLabel = "LIVE SETUP"
+        }
+    }
 
     val capital = capitalStr.toDoubleOrNull() ?: 0.0
     val riskPct = riskPctStr.toDoubleOrNull() ?: 0.0
@@ -592,7 +624,7 @@ private fun RiskCalculatorTab(
                                 exitPrice = null,
                                 quantity = if (exceedsCap) cappedQty else qty,
                                 setupTag = sourceLabel,
-                                marketRegime = MarketCatalog.breadthSnapshot(market).regime.label,
+                                marketRegime = (marketBreadth ?: MarketCatalog.computeLiveBreadth(market, allStocks)).regime.label,
                                 notes = "Target ${Fmt.price(target, currency)} | Logged from Position Sizer (${Fmt.ratio(rr)} R:R)"
                             )
                         )
@@ -885,9 +917,12 @@ private fun ComparatorTab(
     market: MarketUniverse,
     leftSymbol: String,
     rightSymbol: String,
+    allStocks: List<StockItem>,
     onSelect: (String, String) -> Unit
 ) {
-    val stocks = remember(market) { MarketCatalog.stocksFor(market) }
+    val stocks = remember(market, allStocks) {
+        allStocks.filter { it.market == market }.ifEmpty { MarketCatalog.stocksFor(market) }
+    }
     val left: StockItem = stocks.firstOrNull { it.symbol == leftSymbol } ?: stocks.first()
     val right: StockItem = stocks.firstOrNull { it.symbol == rightSymbol } ?: stocks.last()
 

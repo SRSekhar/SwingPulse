@@ -112,6 +112,7 @@ fun SwingPulseApp(
     val breadth by viewModel.breadthSnapshot.collectAsStateWithLifecycle()
     val sectors by viewModel.sectors.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
+    val allStocks by viewModel.allStocks.collectAsStateWithLifecycle()
     val stocks by viewModel.filteredStocks.collectAsStateWithLifecycle()
     val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
     val selectedStock by viewModel.selectedStock.collectAsStateWithLifecycle()
@@ -333,6 +334,7 @@ fun SwingPulseApp(
                             market = market,
                             filter = filter,
                             stocks = stocks,
+                            breadth = breadth,
                             watchlist = watchlist,
                             aiScreenerStatus = aiScreener,
                             isRefreshingLive = isRefreshingLive,
@@ -407,6 +409,8 @@ fun SwingPulseApp(
                             market = market,
                             preferences = preferences,
                             riskPrefill = riskPrefill,
+                            allStocks = allStocks,
+                            marketBreadth = breadth,
                             compareLeftSymbol = compareLeft,
                             compareRightSymbol = compareRight,
                             onSelectCompare = viewModel::setCompareSymbols,

@@ -25,8 +25,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -865,7 +863,6 @@ fun SignalsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SignalAuditCard(
     signal: TelegramSignalEntity,
@@ -1161,72 +1158,111 @@ private fun SignalAuditCard(
                         }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 val sharePayload = remember(signal, currency) {
                     MultiAgentSignalDesk.formatSignalForShare(signal, currency)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                val hasLevels = signal.entryPrice > 0 && signal.stopLoss > 0
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceElevated.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, BorderHairline),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    FlowRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(0.dp)
-                    ) {
-                        if (signal.entryPrice > 0 && signal.stopLoss > 0) {
-                            TextButton(onClick = onLogToJournal) {
-                                Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp), tint = EmeraldBright)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Journal", color = EmeraldBright, style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = onSendToRiskCalc,
-                                modifier = Modifier.testTag("signal_send_risk_calc_${signal.symbol.lowercase()}")
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (hasLevels || !signal.isRead) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Calculate, null, modifier = Modifier.size(16.dp), tint = VioletAccent)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Risk Calc", color = VioletAccent, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cb?.setPrimaryClip(ClipData.newPlainText("SwingPulse ${signal.symbol}", sharePayload))
-                                Toast.makeText(context, "Copied ${signal.symbol} signal", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.testTag("signal_copy_${signal.symbol.lowercase()}")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy signal", modifier = Modifier.size(16.dp), tint = CyanSecondary)
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("Copy", color = CyanSecondary, style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "SwingPulse ${signal.direction} ${signal.symbol}")
-                                    putExtra(Intent.EXTRA_TEXT, sharePayload)
+                                if (hasLevels) {
+                                    SignalActionCell(
+                                        icon = Icons.Rounded.BookmarkAdd,
+                                        label = "Journal",
+                                        tint = EmeraldBright,
+                                        contentDescription = "Log to journal",
+                                        onClick = onLogToJournal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SignalActionDivider()
+                                    SignalActionCell(
+                                        icon = Icons.Rounded.Calculate,
+                                        label = "Risk Calc",
+                                        tint = VioletAccent,
+                                        contentDescription = "Open in Risk Calculator",
+                                        onClick = onSendToRiskCalc,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("signal_send_risk_calc_${signal.symbol.lowercase()}")
+                                    )
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share ${signal.symbol} signal"))
-                            },
-                            modifier = Modifier.testTag("signal_share_${signal.symbol.lowercase()}")
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Share signal", modifier = Modifier.size(16.dp), tint = TextPrimary)
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("Share", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
-                        }
-                        if (!signal.isRead) {
-                            TextButton(onClick = onMarkRead) {
-                                Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(16.dp), tint = CyanSecondary)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Ack", color = CyanSecondary, style = MaterialTheme.typography.labelMedium)
+                                if (!signal.isRead) {
+                                    if (hasLevels) SignalActionDivider()
+                                    SignalActionCell(
+                                        icon = Icons.Rounded.CheckCircle,
+                                        label = "Ack",
+                                        tint = CyanSecondary,
+                                        contentDescription = "Acknowledge signal",
+                                        onClick = onMarkRead,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(BorderHairline)
+                            )
                         }
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.DeleteOutline, "Delete signal", tint = TextMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SignalActionCell(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = "Copy",
+                                tint = CyanSecondary,
+                                contentDescription = "Copy signal",
+                                onClick = {
+                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cb?.setPrimaryClip(ClipData.newPlainText("SwingPulse ${signal.symbol}", sharePayload))
+                                    Toast.makeText(context, "Copied ${signal.symbol} signal", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("signal_copy_${signal.symbol.lowercase()}")
+                            )
+                            SignalActionDivider()
+                            SignalActionCell(
+                                icon = Icons.Rounded.Share,
+                                label = "Share",
+                                tint = TextPrimary,
+                                contentDescription = "Share signal",
+                                onClick = {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "SwingPulse ${signal.direction} ${signal.symbol}")
+                                        putExtra(Intent.EXTRA_TEXT, sharePayload)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share ${signal.symbol} signal"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("signal_share_${signal.symbol.lowercase()}")
+                            )
+                            SignalActionDivider()
+                            SignalActionCell(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = "Delete",
+                                tint = TextMuted,
+                                contentDescription = "Delete signal",
+                                onClick = onDelete,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("signal_delete_${signal.id}")
+                            )
+                        }
                     }
                 }
             }
@@ -1237,6 +1273,51 @@ private fun SignalAuditCard(
 private fun compactLevelPrice(value: Double, currency: String): String =
     if (value >= 100.0 && value % 1.0 == 0.0) Fmt.money(value, currency)
     else Fmt.price(value, currency)
+
+@Composable
+private fun SignalActionCell(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SignalActionDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(22.dp)
+            .background(BorderHairline)
+    )
+}
 
 @Composable
 private fun CompactLevelPair(label: String, value: String, valueColor: Color) {

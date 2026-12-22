@@ -61,9 +61,10 @@ object AppSignalGenerator {
         stocks: List<StockItem>,
         market: MarketUniverse,
         riskProfile: RiskProfile,
-        maxCount: Int = 5
+        maxCount: Int = 5,
+        breadthOverride: com.example.data.model.MarketBreadthSnapshot? = null
     ): List<GeneratedSignalCandidate> {
-        val breadth = MarketCatalog.breadthSnapshot(market)
+        val breadth = breadthOverride ?: MarketCatalog.breadthSnapshot(market)
         val regimeScale = when (breadth.regime) {
             MarketRegime.RISK_ON -> 1.0
             MarketRegime.CAUTION -> 0.65
@@ -227,11 +228,13 @@ object AppSignalGenerator {
             .map { it.symbol.uppercase() }
             .toSet()
 
+        val breadth = MarketCatalog.computeLiveBreadth(market, livePool)
         val candidates = buildCompleteCandidates(
             stocks = livePool,
             market = market,
             riskProfile = prefs.riskProfile,
-            maxCount = maxCount + recentGeneratedSymbols.size
+            maxCount = maxCount + recentGeneratedSymbols.size,
+            breadthOverride = breadth
         ).filterNot { it.stock.symbol.uppercase() in recentGeneratedSymbols }
             .take(maxCount)
 
@@ -239,7 +242,6 @@ object AppSignalGenerator {
             return@withContext 0 to "No fresh setups (existing generated signals are already active today)."
         }
 
-        val breadth = MarketCatalog.breadthSnapshot(market)
         var saved = 0
         var lastNote: String? = null
 

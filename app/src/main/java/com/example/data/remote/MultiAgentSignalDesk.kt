@@ -258,7 +258,8 @@ object MultiAgentSignalDesk {
         prefs: AppPreferences,
         defaultMarket: MarketUniverse,
         aiRepo: AiRepository,
-        useAi: Boolean
+        useAi: Boolean,
+        stocksOverride: List<com.example.data.model.StockItem>? = null
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         val db = AppDatabase.getInstance(context)
         val signalDao = db.signalDao()
@@ -334,9 +335,14 @@ object MultiAgentSignalDesk {
             }
 
             // ---- AGENT 2: ANALYST ----
-            val matchedStock = MarketCatalog.findStock(parsed.symbol)
+            val matchedStock = stocksOverride?.firstOrNull { it.symbol.equals(parsed.symbol, ignoreCase = true) }
+                ?: MarketCatalog.findStock(parsed.symbol)
             val targetMarket = matchedStock?.market ?: defaultMarket
-            val relevantBreadth = MarketCatalog.breadthSnapshot(targetMarket)
+            val relevantBreadth = if (!stocksOverride.isNullOrEmpty()) {
+                MarketCatalog.computeLiveBreadth(targetMarket, stocksOverride)
+            } else {
+                MarketCatalog.breadthSnapshot(targetMarket)
+            }
             val eventRisk = matchedStock?.let { TradeCostsAndEvents.eventRiskForStock(it) }
             val eventNote = if (eventRisk != null && eventRisk.level == EventRiskLevel.HIGH) {
                 "Event Risk: ${eventRisk.title}."
@@ -508,7 +514,8 @@ object MultiAgentSignalDesk {
         wifiOnlyOverride: Boolean? = null,
         defaultMarket: MarketUniverse = MarketUniverse.NSE,
         aiRepo: AiRepository = AiRepository(),
-        useAi: Boolean = true
+        useAi: Boolean = true,
+        stocksOverride: List<com.example.data.model.StockItem>? = null
     ): AgentSyncReport = withContext(Dispatchers.IO) {
         val prefs = PreferencesRepository(context).preferencesFlow.first()
         val token = tokenOverride?.takeIf { it.isNotBlank() } ?: prefs.telegramBotToken
@@ -582,7 +589,8 @@ object MultiAgentSignalDesk {
                 prefs = prefs,
                 defaultMarket = defaultMarket,
                 aiRepo = aiRepo,
-                useAi = useAi
+                useAi = useAi,
+                stocksOverride = stocksOverride
             )
             created += added
             if (!err.isNullOrBlank()) lastError = err
@@ -593,14 +601,19 @@ object MultiAgentSignalDesk {
         }
 
         if (prefs.autoGenerateSignals) {
-            val baseMarketStocks = MarketCatalog.allStocks.filter { it.market == defaultMarket }
-            val liveStocks = runCatching {
-                NseMcpWithYahooFallbackProvider().refreshMarket(
-                    market = defaultMarket,
-                    currentStocks = baseMarketStocks,
-                    fallbackIndices = MarketCatalog.breadthSnapshot(defaultMarket).indices
-                ).updatedStocks
-            }.getOrNull()
+            val suppliedLive = stocksOverride?.filter { it.market == defaultMarket && it.isLiveData }.orEmpty()
+            val liveStocks = if (suppliedLive.isNotEmpty()) {
+                stocksOverride
+            } else {
+                val baseMarketStocks = MarketCatalog.allStocks.filter { it.market == defaultMarket }
+                runCatching {
+                    NseMcpWithYahooFallbackProvider().refreshMarket(
+                        market = defaultMarket,
+                        currentStocks = baseMarketStocks,
+                        fallbackIndices = MarketCatalog.breadthSnapshot(defaultMarket).indices
+                    ).updatedStocks
+                }.getOrNull()
+            }
             val (genCount, genNote) = AppSignalGenerator.generateAndPersistSignals(
                 context = context,
                 market = defaultMarket,
