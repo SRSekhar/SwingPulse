@@ -254,7 +254,7 @@ object MarketDataService {
         }
     }
 
-    private fun applyLiveSeriesToStock(
+    internal fun applyLiveSeriesToStock(
         base: StockItem,
         series: LiveSeries,
         bench: LiveSeries?,
@@ -299,6 +299,12 @@ object MarketDataService {
             rsRating = base.rsRating
         )
 
+        val (livePivot, liveStop, liveTarget) = computeSwingLevelsFromCandles(
+            price = series.price,
+            candles = mergedCandles,
+            ema50 = ema50
+        )
+
         val updated = base.copy(
             price = series.price,
             changePct = series.changePct,
@@ -311,6 +317,9 @@ object MarketDataService {
             rsi14 = rsi,
             mfi14 = mfi,
             macdHistogram = macd,
+            pivotPrice = livePivot,
+            stopLossSuggestion = liveStop,
+            targetSuggestion = liveTarget,
             stage = stage,
             return1W = ret1w,
             return1M = ret1m,
@@ -322,6 +331,54 @@ object MarketDataService {
         )
         return updated.copy(patterns = TechnicalIndicators.enrichPatterns(updated))
     }
+
+    /**
+     * Derives realistic swing entry pivot, stop-loss, and target1 from live OHLCV candles
+     * so stale hardcoded catalog levels are always replaced on live quote refreshes.
+     */
+    internal fun computeSwingLevelsFromCandles(
+        price: Double,
+        candles: List<Candle>,
+        ema50: Double
+    ): Triple<Double, Double, Double> {
+        if (price <= 0.0) return Triple(0.0, 0.0, 0.0)
+        val atr14 = if (candles.size >= 2) {
+            val trs = candles.takeLast(15).zipWithNext { prev, cur ->
+                val tr1 = (cur.high - cur.low).toDouble()
+                val tr2 = abs(cur.high - prev.close).toDouble()
+                val tr3 = abs(cur.low - prev.close).toDouble()
+                maxOf(tr1, tr2, tr3)
+            }
+            trs.average().takeIf { it > 0.0 && it.isFinite() } ?: (price * 0.025)
+        } else {
+            price * 0.025
+        }
+
+        val lookbackHighWindow = if (candles.size >= 21) candles.dropLast(1).takeLast(20) else candles
+        val recentHigh = lookbackHighWindow.maxOfOrNull { it.high.toDouble() } ?: price
+        val recentLow = candles.takeLast(10).minOfOrNull { it.low.toDouble() } ?: (price * 0.94)
+
+        // Anchor pivot near live price: use recent 20-day resistance only when within +8% above price.
+        val rawPivot = if (recentHigh in price..(price * 1.08)) recentHigh else price
+
+        // Swing stop below recent low / ATR buffer, bounded cleanly to 3%..10% below pivot.
+        val atrStop = rawPivot - maxOf(atr14 * 1.8, rawPivot * 0.035)
+        val rangeStop = recentLow * 0.995
+        val emaStop = if (ema50 > 0.0 && ema50 < rawPivot) ema50 * 0.985 else 0.0
+        val candidateStop = listOf(rangeStop, atrStop, emaStop)
+            .filter { it > 0.0 && it < rawPivot }
+            .maxOrNull() ?: (rawPivot * 0.94)
+        val minStop = rawPivot * 0.90
+        val maxStop = rawPivot * 0.97
+        val rawStop = candidateStop.coerceIn(minStop, maxStop)
+
+        val riskPerShare = (rawPivot - rawStop).coerceAtLeast(rawPivot * 0.01)
+        val rawTarget = rawPivot + maxOf(riskPerShare * 2.2, atr14 * 4.0)
+
+        return Triple(round2(rawPivot), round2(rawStop), round2(rawTarget))
+    }
+
+    private fun round2(v: Double): Double = kotlin.math.round(v * 100.0) / 100.0
 
     private fun pctReturn(closes: List<Double>, daysBack: Int): Double? {
         if (closes.size <= daysBack) return null

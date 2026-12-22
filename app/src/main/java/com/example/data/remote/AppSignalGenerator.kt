@@ -82,6 +82,8 @@ object AppSignalGenerator {
                 val entry = if (stock.pivotPrice > 0.0) stock.pivotPrice else stock.price
                 val stop = stock.stopLossSuggestion
                 if (entry <= 0.0 || stop <= 0.0 || stop >= entry) return@mapNotNull null
+                // Guard against stale/mismatched pivot levels far from current price (e.g. unrefreshed catalog).
+                if (stock.price > 0.0 && abs(entry - stock.price) / stock.price > 0.18) return@mapNotNull null
 
                 val riskPerShare = entry - stop
                 val stopDistPct = (riskPerShare / entry) * 100.0
@@ -156,6 +158,7 @@ object AppSignalGenerator {
                 val checklist = buildString {
                     appendLine("[APP-GENERATED • $freshness SNAPSHOT • Educational Research]")
                     appendLine("Setup: ${stock.symbol} (${stock.name}) — ${stock.sector}")
+                    appendLine("LTP: $cur${"%.2f".format(stock.price)} • Feed: ${stock.lastUpdatedLabel}")
                     appendLine("Patterns: $patternText")
                     appendLine("Scores: Trade ${dual.tradeScore}/100 (${dual.tradeAction.badge}) | Invest ${dual.investScore}/100 (${dual.investAction.badge}) | ${dual.archetypeTag}")
                     appendLine("Levels: Entry $cur${"%.2f".format(entry)} | SL $cur${"%.2f".format(stop)} (-${"%.1f".format(stopDistPct)}%) | TP1 $cur${"%.2f".format(tp1)} | TP2 $cur${"%.2f".format(tp2)}")
@@ -205,12 +208,19 @@ object AppSignalGenerator {
         prefs: AppPreferences,
         maxCount: Int = 5,
         aiRepo: AiRepository? = null,
-        useAiEnrichment: Boolean = false
+        useAiEnrichment: Boolean = false,
+        stocksOverride: List<StockItem>? = null
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         val db = AppDatabase.getInstance(context)
         val signalDao = db.signalDao()
         val existing = signalDao.observeAllSignals().first()
         val cutoff = System.currentTimeMillis() - DEDUPE_WINDOW_MS
+
+        val pool = (stocksOverride ?: MarketCatalog.allStocks).filter { it.market == market }
+        val livePool = pool.filter { it.isLiveData }
+        if (livePool.isEmpty()) {
+            return@withContext 0 to "Live ${market.label} prices not loaded yet — refresh market data before generating stock signals."
+        }
 
         val recentGeneratedSymbols = existing
             .filter { it.sourceChat.startsWith(APP_SIGNAL_PREFIX) && it.receivedAtMillis >= cutoff }
@@ -218,7 +228,7 @@ object AppSignalGenerator {
             .toSet()
 
         val candidates = buildCompleteCandidates(
-            stocks = MarketCatalog.allStocks,
+            stocks = livePool,
             market = market,
             riskProfile = prefs.riskProfile,
             maxCount = maxCount + recentGeneratedSymbols.size
@@ -251,8 +261,9 @@ object AppSignalGenerator {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(GEN_TAG, "Optional AI enrichment skipped: ${e.javaClass.simpleName}")
-                    lastNote = "Generated deterministic setups (AI thesis unavailable offline)."
+                    val reason = MultiAgentSignalDesk.formatAiFailureReason(e)
+                    Log.w(GEN_TAG, "Optional AI enrichment skipped ($reason)", e)
+                    lastNote = "Generated deterministic setups (AI thesis unavailable: $reason)."
                 }
             }
 

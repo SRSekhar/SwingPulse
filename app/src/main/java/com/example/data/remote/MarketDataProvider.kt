@@ -52,3 +52,29 @@ class YahooSnapshotProvider : MarketDataProvider {
         market: MarketUniverse
     ): OptionChainResult = NseOptionChainService.fetchOptionChain(symbol, market)
 }
+
+/**
+ * Primary zero-API-key provider: uses official NSE India MCP endpoints
+ * (`nse-bhavcopy` + `cm-market`) for NSE equities, with automatic Yahoo Finance
+ * fallback for any missing symbols/indices and for US markets.
+ * F&O option chains continue using NseOptionChainService until Fyers/Kotak Neo is enabled.
+ */
+class NseMcpWithYahooFallbackProvider : MarketDataProvider {
+    override val providerName: String = "NSE MCP (Primary) + Yahoo Fallback"
+    override val supportsLiveOptionChain: Boolean = true
+    override val supportsFullUniverse: Boolean = false
+
+    override suspend fun refreshMarket(
+        market: MarketUniverse,
+        currentStocks: List<StockItem>,
+        fallbackIndices: List<IndexTicker>
+    ): LiveRefreshSummary = when (market) {
+        MarketUniverse.NSE -> NseMcpClient.refreshNseMarketWithFallback(currentStocks, fallbackIndices)
+        MarketUniverse.US -> MarketDataService.refreshMarket(market, currentStocks, fallbackIndices)
+    }
+
+    override suspend fun fetchOptionChain(
+        symbol: String,
+        market: MarketUniverse
+    ): OptionChainResult = NseOptionChainService.fetchOptionChain(symbol, market)
+}

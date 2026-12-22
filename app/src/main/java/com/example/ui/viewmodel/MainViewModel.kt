@@ -192,9 +192,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _compareRightSymbol = MutableStateFlow("DIXON")
     val compareRightSymbol: StateFlow<String> = _compareRightSymbol.asStateFlow()
 
-    // Market data provider (swappable to FyersMarketDataProvider once broker token is configured)
+    // Market data provider (NSE MCP primary + Yahoo fallback; swappable to Fyers/Kotak Neo later)
     private val marketDataProvider: com.example.data.remote.MarketDataProvider =
-        com.example.data.remote.YahooSnapshotProvider()
+        com.example.data.remote.NseMcpWithYahooFallbackProvider()
 
     // Live F&O Option Chain state (never silently falls back to static fixtures)
     private val _fnoSnapshots = MutableStateFlow<List<com.example.data.local.FnoSnapshot>>(emptyList())
@@ -292,6 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val signalAuditError: StateFlow<String?> = _signalAuditError.asStateFlow()
 
     private var pollingJob: Job? = null
+    private val isSyncingTelegram = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Trade Journal
     val journalTrades: StateFlow<List<TradeJournalEntity>> = journalDao.observeAllTrades()
@@ -330,12 +331,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val firstPrefs = prefsRepo.preferencesFlow.first()
             _prefsLoaded.value = true
-            if (firstPrefs.hasTelegramToken && firstPrefs.telegramAutoPoll) {
-                startTelegramPolling()
+            if (firstPrefs.hasTelegramToken) {
+                val restoredName = firstPrefs.lastTelegramBotUsername.ifBlank { "Telegram Bot" }
+                _telegramStatus.value = TelegramStatus.Connected(
+                    botUsername = restoredName,
+                    lastSyncLabel = firstPrefs.lastAutonomousSyncLabel
+                )
+                if (firstPrefs.autonomousBackgroundSync) {
+                    AutonomousTelegramJobService.scheduleIfNeeded(
+                        context = getApplication(),
+                        wifiOnly = firstPrefs.wifiOnlySync
+                    )
+                }
+                if (firstPrefs.telegramAutoPoll) {
+                    startTelegramPolling()
+                }
             }
         }
         viewModelScope.launch {
             preferences.collect { prefs ->
+                if (prefs.hasTelegramToken && prefs.autonomousBackgroundSync) {
+                    AutonomousTelegramJobService.scheduleIfNeeded(
+                        context = getApplication(),
+                        wifiOnly = prefs.wifiOnlySync
+                    )
+                }
                 if (prefs.hasTelegramToken && prefs.telegramAutoPoll && pollingJob?.isActive != true) {
                     startTelegramPolling()
                 } else if ((!prefs.hasTelegramToken || !prefs.telegramAutoPoll) && pollingJob?.isActive == true) {
@@ -406,8 +426,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        val prefs = preferences.value
+        if (prefs.hasTelegramToken) {
+            if (prefs.autonomousBackgroundSync) {
+                AutonomousTelegramJobService.scheduleIfNeeded(
+                    context = getApplication(),
+                    wifiOnly = prefs.wifiOnlySync
+                )
+            }
+            if (prefs.telegramAutoPoll) {
+                viewModelScope.launch { syncTelegramInternal() }
+            }
+        }
         if (!_isUnlocked.value) return
-        val timeoutSec = preferences.value.autoLockSeconds
+        val timeoutSec = prefs.autoLockSeconds
         if (timeoutSec >= 0 && lastBackgroundMillis > 0L) {
             val elapsedSec = (System.currentTimeMillis() - lastBackgroundMillis) / 1000L
             if (elapsedSec >= timeoutSec) {
@@ -453,8 +485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _liveFeedError.value = null
             try {
                 val marketStocks = _allStocks.value.filter { it.market == market }
-                val provider: com.example.data.remote.MarketDataProvider = com.example.data.remote.YahooSnapshotProvider()
-                val summary = provider.refreshMarket(
+                val summary = marketDataProvider.refreshMarket(
                     market = market,
                     currentStocks = marketStocks,
                     fallbackIndices = MarketCatalog.breadthSnapshot(market).indices
@@ -581,17 +612,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _backtestFetchError.value = null
             try {
                 val symbols = MarketCatalog.stocksFor(market).map { it.symbol }
-                val fetched = com.example.data.remote.MarketDataService.fetchUniverseHistory(
-                    market = market,
-                    symbols = symbols,
-                    lookbackYears = years
-                )
+                val fetched = if (market == MarketUniverse.NSE) {
+                    val mcpHistory = runCatching {
+                        com.example.data.remote.NseMcpClient.fetchUniverseHistory(symbols, years)
+                    }.getOrDefault(emptyMap())
+                    val missing = symbols.filterNot { it in mcpHistory }
+                    val yahooHistory = if (missing.isNotEmpty()) {
+                        com.example.data.remote.MarketDataService.fetchUniverseHistory(
+                            market = market,
+                            symbols = missing,
+                            lookbackYears = years
+                        )
+                    } else emptyMap()
+                    mcpHistory + yahooHistory
+                } else {
+                    com.example.data.remote.MarketDataService.fetchUniverseHistory(
+                        market = market,
+                        symbols = symbols,
+                        lookbackYears = years
+                    )
+                }
                 if (fetched.isEmpty()) {
                     _backtestFetchError.value =
-                        "Could not fetch ${years}Y historical OHLCV candles from Yahoo Finance (network/firewall blocked). No simulated numbers shown."
+                        "Could not fetch ${years}Y historical OHLCV candles from NSE MCP or Yahoo Finance (network/firewall blocked). No simulated numbers shown."
                 } else {
                     _historyCache.value = _historyCache.value + (key to fetched)
-                    postMessage("Backtested on real ${years}Y candles (${fetched.size}/${symbols.size} ${market.label} stocks)")
+                    val feedLabel = if (market == MarketUniverse.NSE) "NSE MCP/Yahoo" else "Yahoo"
+                    postMessage("Backtested on real ${years}Y $feedLabel candles (${fetched.size}/${symbols.size} ${market.label} stocks)")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -761,7 +808,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (me.ok && me.result != null) {
                     prefsRepo.saveTelegramConfig(cleanToken, chatIdFilter, autoPoll, pollIntervalSec)
                     val name = me.result.username?.let { "@$it" } ?: me.result.firstName.orEmpty()
+                    prefsRepo.setLastTelegramBotUsername(name)
                     _telegramStatus.value = TelegramStatus.Connected(name, "Verified just now")
+                    if (preferences.value.autonomousBackgroundSync) {
+                        AutonomousTelegramJobService.schedule(getApplication(), wifiOnly = preferences.value.wifiOnlySync)
+                    }
                     postMessage("Connected to Telegram bot $name")
                     if (autoPoll) {
                         startTelegramPolling(tokenOverride = cleanToken, chatIdFilterOverride = chatIdFilter)
@@ -867,18 +918,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _signalAuditError.value = null
             try {
                 val market = _selectedMarket.value
+                var currentPool = _allStocks.value
+                if (currentPool.none { it.market == market && it.isLiveData }) {
+                    val summary = marketDataProvider.refreshMarket(
+                        market = market,
+                        currentStocks = currentPool.filter { it.market == market },
+                        fallbackIndices = MarketCatalog.breadthSnapshot(market).indices
+                    )
+                    val updatedMap = summary.updatedStocks.associateBy { it.symbol }
+                    currentPool = currentPool.map { updatedMap[it.symbol] ?: it }
+                    _allStocks.value = currentPool
+                    val nextIndices = _liveIndicesByMarket.value.toMutableMap()
+                    nextIndices[market] = summary.updatedIndices to summary.updatedAtLabel
+                    _liveIndicesByMarket.value = nextIndices
+                }
                 val (count, note) = AppSignalGenerator.generateAndPersistSignals(
                     context = getApplication(),
                     market = market,
                     prefs = preferences.value,
                     maxCount = 5,
                     aiRepo = aiRepo,
-                    useAiEnrichment = true
+                    useAiEnrichment = true,
+                    stocksOverride = currentPool
                 )
                 if (!note.isNullOrBlank()) _signalAuditError.value = note
                 if (count > 0) {
                     prefsRepo.setLastAutonomousSyncLabel("Generated $count complete ${market.label} setup(s)")
-                    postMessage("Generated $count complete ${market.label} signal(s) with full plan!")
+                    postMessage("Generated $count complete ${market.label} signal(s) from live quotes!")
+                } else if (!note.isNullOrBlank()) {
+                    postMessage(note)
                 } else {
                     postMessage("Today's top ${market.label} signals are already in your feed.")
                 }
@@ -990,9 +1058,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = preferences.value
         val token = tokenOverride?.takeIf { it.isNotBlank() } ?: prefs.telegramBotToken
         if (token.isBlank()) return
+        if (!isSyncingTelegram.compareAndSet(false, true)) return
 
         _isAuditingSignal.value = true
         try {
+            var resolvedName = (_telegramStatus.value as? TelegramStatus.Connected)?.botUsername
+                ?.takeIf { it.isNotBlank() && it != "Telegram Bot" }
+                ?: prefs.lastTelegramBotUsername.takeIf { it.isNotBlank() }
+            if (resolvedName == null) {
+                val me = runCatching { TelegramClient.getMe(token) }.getOrNull()
+                if (me?.ok == true && me.result != null) {
+                    resolvedName = me.result.username?.let { "@$it" } ?: me.result.firstName.orEmpty()
+                    if (resolvedName.isNotBlank()) prefsRepo.setLastTelegramBotUsername(resolvedName)
+                }
+            }
+
             val report = MultiAgentSignalDesk.syncTelegramAndRunAgents(
                 context = getApplication(),
                 tokenOverride = token,
@@ -1003,12 +1083,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 aiRepo = aiRepo,
                 useAi = true
             )
-            if (!report.lastError.isNullOrBlank()) {
-                _signalAuditError.value = report.lastError
+            val err = report.lastError
+            val isFatalTelegramErr = !err.isNullOrBlank() && (
+                err.contains("HTTP 401", ignoreCase = true) ||
+                    err.contains("HTTP 404", ignoreCase = true) ||
+                    err.contains("HTTP 409", ignoreCase = true) ||
+                    err.contains("getUpdates failed", ignoreCase = true) ||
+                    err.contains("No Telegram Bot Token", ignoreCase = true)
+                )
+            if (isFatalTelegramErr) {
+                _signalAuditError.value = err
+                _telegramStatus.value = TelegramStatus.Error(err!!)
+            } else {
+                if (!err.isNullOrBlank()) {
+                    _signalAuditError.value = err
+                }
+                val botName = resolvedName ?: "Telegram Bot"
+                _telegramStatus.value = TelegramStatus.Connected(botName, report.agentTrace)
+                prefsRepo.setLastAutonomousSyncLabel("Synced • ${report.agentTrace}")
             }
-            val prevName = (_telegramStatus.value as? TelegramStatus.Connected)?.botUsername ?: "Telegram Bot"
-            _telegramStatus.value = TelegramStatus.Connected(prevName, report.agentTrace)
-            prefsRepo.setLastAutonomousSyncLabel("Synced • ${report.agentTrace}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1017,6 +1110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TelegramClient.describeError(e, prefix = "Telegram sync error")
             )
         } finally {
+            isSyncingTelegram.set(false)
             _isAuditingSignal.value = false
         }
     }
@@ -1161,8 +1255,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "AI audit failed; saving deterministic quant audit", e)
-                    _signalAuditError.value = "AI audit unavailable (${e.localizedMessage ?: "error"}). Saved deterministic risk audit."
+                    val reason = MultiAgentSignalDesk.formatAiFailureReason(e)
+                    Log.w(TAG, "AI audit failed ($reason); saving deterministic quant audit", e)
+                    _signalAuditError.value = "AI audit unavailable ($reason). Saved deterministic risk audit."
                 }
             }
 

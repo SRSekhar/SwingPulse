@@ -25,6 +25,7 @@ data class AppPreferences(
     val autoLockSeconds: Int = 60, // 0 = immediate, -1 = never
     val telegramBotToken: String = "", // decrypted in memory only
     val telegramChatIdFilter: String = "",
+    val lastTelegramBotUsername: String = "",
     val telegramAutoPoll: Boolean = false,
     val telegramPollIntervalSec: Int = 20,
     val autonomousBackgroundSync: Boolean = false,
@@ -56,6 +57,7 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_LOCK_SECONDS = intPreferencesKey("auto_lock_seconds")
         val TELEGRAM_TOKEN_ENC = stringPreferencesKey("telegram_token_enc")
         val TELEGRAM_CHAT_ID_ENC = stringPreferencesKey("telegram_chat_id_enc")
+        val TELEGRAM_BOT_USERNAME = stringPreferencesKey("telegram_bot_username_v1")
         val TELEGRAM_AUTO_POLL = booleanPreferencesKey("telegram_auto_poll")
         val TELEGRAM_POLL_SEC = intPreferencesKey("telegram_poll_sec")
         val AUTONOMOUS_BG_SYNC = booleanPreferencesKey("autonomous_bg_sync_v1")
@@ -91,6 +93,7 @@ class PreferencesRepository(private val context: Context) {
             autoLockSeconds = p[Keys.AUTO_LOCK_SECONDS] ?: 60,
             telegramBotToken = if (encToken.isNotEmpty()) SecureVault.decryptSecret(encToken) else "",
             telegramChatIdFilter = if (encChat.isNotEmpty()) SecureVault.decryptSecret(encChat) else "",
+            lastTelegramBotUsername = p[Keys.TELEGRAM_BOT_USERNAME].orEmpty(),
             telegramAutoPoll = p[Keys.TELEGRAM_AUTO_POLL] ?: false,
             telegramPollIntervalSec = p[Keys.TELEGRAM_POLL_SEC] ?: 20,
             autonomousBackgroundSync = p[Keys.AUTONOMOUS_BG_SYNC] ?: false,
@@ -149,7 +152,14 @@ class PreferencesRepository(private val context: Context) {
             p[Keys.TELEGRAM_CHAT_ID_ENC] = encChat
             p[Keys.TELEGRAM_AUTO_POLL] = autoPoll
             p[Keys.TELEGRAM_POLL_SEC] = pollIntervalSec.coerceIn(10, 300)
+            if (botToken.isBlank()) {
+                p[Keys.TELEGRAM_BOT_USERNAME] = ""
+            }
         }
+    }
+
+    suspend fun setLastTelegramBotUsername(username: String) {
+        context.dataStore.edit { it[Keys.TELEGRAM_BOT_USERNAME] = username.take(80) }
     }
 
     suspend fun setTelegramAutoPoll(enabled: Boolean) {

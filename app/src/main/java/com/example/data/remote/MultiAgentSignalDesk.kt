@@ -15,10 +15,16 @@ import com.example.data.model.MarketUniverse
 import com.example.data.model.SignalDirection
 import com.example.data.model.TelegramMetaEntity
 import com.example.data.model.TelegramSignalEntity
+import com.example.security.AppCheckStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.nio.charset.Charset
 
 private const val DESK_TAG = "MultiAgentDesk"
@@ -113,8 +119,97 @@ object MultiAgentSignalDesk {
         return "A1 Reader($readerNote) -> A2 Analyst(${if (analystMatched) "Matched" else "Unlisted"}) -> A3 Risk($riskScore/100 $mode) -> A4 Cmd(${verdict.name})"
     }
 
+    private val apiKeyRedactionRegex = Regex("""AIza[0-9A-Za-z_-]{10,}""")
+    private val botTokenRedactionRegex = Regex("""bot\d+:[0-9A-Za-z_-]{10,}""")
+    private val httpStatusRegex = Regex("""\b(4\d\d|5\d\d)\b""")
+
+    /** Formats a concise, user-safe reason for a Firebase AI failure without leaking tokens. */
+    fun formatAiFailureReason(
+        error: Throwable,
+        appCheckHint: String? = AppCheckStatus.diagnosticHint
+    ): String {
+        val rawMsg = error.message.orEmpty()
+            .replace(apiKeyRedactionRegex, "[redacted]")
+            .replace(botTokenRedactionRegex, "[redacted]")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val low = rawMsg.lowercase()
+
+        return when {
+            "app check" in low || "appcheck" in low || "attestation" in low -> {
+                val hint = appCheckHint?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                "App Check 403$hint"
+            }
+            error is UnknownHostException || error is ConnectException || "unable to resolve host" in low ->
+                "no network / DNS error"
+            error is TimeoutCancellationException || error is SocketTimeoutException || "timed out" in low || "deadline exceeded" in low ->
+                "AI timed out"
+            "quota" in low || "resource_exhausted" in low || "resource exhausted" in low || "429" in low || "too many requests" in low ->
+                "rate limit / quota (429)"
+            "empty ai response" in low ->
+                "empty AI response"
+            error.javaClass.simpleName == "JSONException" ->
+                "invalid JSON from AI"
+            "403" in low -> {
+                val hint = appCheckHint?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                "HTTP 403 denied$hint"
+            }
+            "401" in low -> "HTTP 401 unauthorized"
+            "404" in low -> "HTTP 404 model/endpoint not found"
+            "503" in low || "unavailable" in low || "overloaded" in low -> "AI overloaded (503)"
+            error is IOException -> "network error (${error.javaClass.simpleName})"
+            else -> {
+                val status = httpStatusRegex.find(rawMsg)?.value
+                val snippet = rawMsg.take(72)
+                when {
+                    status != null && snippet.isNotBlank() -> "HTTP $status: $snippet"
+                    snippet.isNotBlank() -> "${error.javaClass.simpleName}: $snippet"
+                    else -> error.javaClass.simpleName
+                }
+            }
+        }
+    }
+
+    /** Formats a signal card into clean plain text suitable for Copy or Android Share. */
+    fun formatSignalForShare(signal: TelegramSignalEntity, currency: String): String = buildString {
+        val ts = if (signal.receivedAtMillis > 0L) {
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(signal.receivedAtMillis))
+        } else ""
+        appendLine("SwingPulse Signal — ${signal.direction} ${signal.symbol} (${signal.timeframe})")
+        appendLine("Verdict: ${signal.verdict} (${signal.auditScore}/100) • ${if (signal.isAiAudited) "AI Audited" else "Local Quant"}")
+        appendLine("Source: ${signal.sourceChat}${if (ts.isNotBlank()) " • $ts" else ""}")
+        if (signal.entryPrice > 0 || signal.stopLoss > 0 || signal.target1 > 0) {
+            append("Entry: ${if (signal.entryPrice > 0) "$currency${"%.2f".format(signal.entryPrice)}" else "—"}")
+            append(" | SL: ${if (signal.stopLoss > 0) "$currency${"%.2f".format(signal.stopLoss)}" else "MISSING"}")
+            append(" | TP1: ${if (signal.target1 > 0) "$currency${"%.2f".format(signal.target1)}" else "—"}")
+            if (signal.target2 > 0) append(" | TP2: $currency${"%.2f".format(signal.target2)}")
+            if (signal.riskRewardRatio > 0) append(" | R:R ${"%.2f".format(signal.riskRewardRatio)}:1")
+            appendLine()
+        }
+        if (signal.recommendedQty > 0 || signal.estimatedRiskAmount > 0) {
+            appendLine("Sizing: Qty ${signal.recommendedQty} | Max Risk $currency${"%.0f".format(signal.estimatedRiskAmount)} (${"%.2f".format(signal.riskPctOfCapital)}% cap)")
+        }
+        if (signal.auditSummary.isNotBlank()) {
+            appendLine()
+            appendLine("Summary: ${signal.auditSummary}")
+        }
+        if (signal.marketAlignment.isNotBlank()) {
+            appendLine("Alignment: ${signal.marketAlignment}")
+        }
+        if (signal.redFlags.isNotBlank()) {
+            appendLine("Red Flags: ${signal.redFlags}")
+        }
+        if (signal.rawMessage.isNotBlank()) {
+            appendLine()
+            appendLine("Raw Message:")
+            appendLine(signal.rawMessage.trim())
+        }
+    }.trim()
+
     /** Extracts a human-friendly fallback signal list from multi-line text/CSV when AI is unavailable. */
     fun fallbackExtractSignals(rawText: String): List<ExtractedTradeSignal> {
+        if (SignalParser.isFundamentalOrResearchPost(rawText)) return emptyList()
         val blocks = rawText.split(Regex("""\n\s*\n+"""))
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -122,7 +217,8 @@ object MultiAgentSignalDesk {
         val fromChunks = candidates.mapNotNull { chunk ->
             if (!SignalParser.looksLikeTradingSignal(chunk)) return@mapNotNull null
             val p = SignalParser.parse(chunk)
-            if (p.symbol == "UNKNOWN" && p.entryPrice <= 0.0) return@mapNotNull null
+            if (p.symbol == "UNKNOWN" && p.direction == SignalDirection.UNKNOWN) return@mapNotNull null
+            if (p.symbol == "UNKNOWN" && p.entryPrice <= 0.0 && p.stopLoss <= 0.0) return@mapNotNull null
             ExtractedTradeSignal(
                 symbol = p.symbol,
                 direction = p.direction.name,
@@ -137,6 +233,7 @@ object MultiAgentSignalDesk {
         if (fromChunks.isNotEmpty()) return fromChunks.take(8)
         if (!SignalParser.looksLikeTradingSignal(rawText)) return emptyList()
         val single = SignalParser.parse(rawText)
+        if (single.symbol == "UNKNOWN" && single.direction == SignalDirection.UNKNOWN) return emptyList()
         return listOf(
             ExtractedTradeSignal(
                 symbol = single.symbol,
@@ -197,8 +294,9 @@ object MultiAgentSignalDesk {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(DESK_TAG, "Agent 1 extraction fallback: ${e.javaClass.simpleName}")
-                readerWarning = "Agent 1 AI offline (${e.javaClass.simpleName}); ran local parser."
+                val reason = formatAiFailureReason(e)
+                Log.e(DESK_TAG, "Agent 1 extraction fallback ($reason)", e)
+                readerWarning = "Agent 1 AI offline ($reason); ran local parser."
                 val fallbackSource = listOfNotNull(rawText, textBody).joinToString("\n")
                 fallbackExtractSignals(fallbackSource)
             }
@@ -214,6 +312,7 @@ object MultiAgentSignalDesk {
         var savedCount = 0
         var lastError: String? = readerWarning
 
+        val isResearchPost = attachment == null && SignalParser.isFundamentalOrResearchPost(combinedRaw)
         for ((idx, item) in extractedSignals.withIndex()) {
             // Build normalized signal text for Agent 3 & storage
             val parsed = ParsedSignal(
@@ -226,6 +325,13 @@ object MultiAgentSignalDesk {
                 target2 = item.target2,
                 timeframe = item.timeframe.uppercase().ifBlank { "SWING" }
             )
+            // Never save bogus UNKNOWN / incomplete hits from fundamental analysis posts
+            if (isResearchPost && (parsed.symbol == "UNKNOWN" || parsed.entryPrice <= 0.0 || parsed.stopLoss <= 0.0)) {
+                continue
+            }
+            if (parsed.symbol == "UNKNOWN" && parsed.direction == SignalDirection.UNKNOWN && parsed.entryPrice <= 0.0 && parsed.stopLoss <= 0.0) {
+                continue
+            }
 
             // ---- AGENT 2: ANALYST ----
             val matchedStock = MarketCatalog.findStock(parsed.symbol)
@@ -295,8 +401,9 @@ object MultiAgentSignalDesk {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(DESK_TAG, "Agent 3 AI audit fallback: ${e.javaClass.simpleName}")
-                    lastError = "Gemini audit unavailable; saved local quant audit."
+                    val reason = formatAiFailureReason(e)
+                    Log.w(DESK_TAG, "Agent 3 AI audit fallback ($reason)", e)
+                    lastError = "Gemini audit unavailable ($reason); saved local quant audit."
                 }
             }
 
@@ -486,13 +593,22 @@ object MultiAgentSignalDesk {
         }
 
         if (prefs.autoGenerateSignals) {
+            val baseMarketStocks = MarketCatalog.allStocks.filter { it.market == defaultMarket }
+            val liveStocks = runCatching {
+                NseMcpWithYahooFallbackProvider().refreshMarket(
+                    market = defaultMarket,
+                    currentStocks = baseMarketStocks,
+                    fallbackIndices = MarketCatalog.breadthSnapshot(defaultMarket).indices
+                ).updatedStocks
+            }.getOrNull()
             val (genCount, genNote) = AppSignalGenerator.generateAndPersistSignals(
                 context = context,
                 market = defaultMarket,
                 prefs = prefs,
                 maxCount = 3,
                 aiRepo = aiRepo,
-                useAiEnrichment = useAi
+                useAiEnrichment = useAi,
+                stocksOverride = liveStocks
             )
             created += genCount
             if (!genNote.isNullOrBlank() && lastError.isNullOrBlank()) lastError = genNote

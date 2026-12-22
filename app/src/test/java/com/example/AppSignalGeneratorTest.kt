@@ -2,12 +2,15 @@ package com.example
 
 import com.example.data.local.FnoCatalog
 import com.example.data.local.MarketCatalog
+import com.example.data.model.Candle
 import com.example.data.model.MarketUniverse
 import com.example.data.model.RiskProfile
 import com.example.data.remote.APP_SIGNAL_PREFIX
 import com.example.data.remote.AppSignalGenerator
 import com.example.data.remote.FNO_SIGNAL_PREFIX
 import com.example.data.remote.FnoSignalGenerator
+import com.example.data.remote.LiveSeries
+import com.example.data.remote.MarketDataService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -99,5 +102,55 @@ class AppSignalGeneratorTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun liveSeriesRecomputesStalePivotStopAndTargetAroundLivePrice() {
+        val staleTrent = MarketCatalog.allStocks.first { it.symbol == "TRENT" }
+        assertEquals(7310.0, staleTrent.pivotPrice, 0.01)
+
+        val liveCandles = (0 until 30).map { idx ->
+            val close = 3150f + idx * 3f
+            Candle(
+                dayIndex = idx,
+                open = close - 15f,
+                high = close + 30f,
+                low = close - 40f,
+                close = close,
+                volume = 500_000f,
+                benchmarkClose = 24000f
+            )
+        }
+        val liveSeries = LiveSeries(
+            symbol = "TRENT",
+            price = 3235.0,
+            prevClose = 3200.0,
+            changePct = 1.09,
+            high52w = 3600.0,
+            low52w = 2800.0,
+            candles = liveCandles
+        )
+        val refreshed = MarketDataService.applyLiveSeriesToStock(
+            base = staleTrent,
+            series = liveSeries,
+            bench = null,
+            nowLabel = "NSE MCP • 10:15"
+        )
+        assertTrue("Updated pivot (${refreshed.pivotPrice}) must be near live 3235, not stale 7310",
+            refreshed.pivotPrice in 3100.0..3500.0)
+        assertTrue("Updated stop (${refreshed.stopLossSuggestion}) must be below pivot",
+            refreshed.stopLossSuggestion < refreshed.pivotPrice && refreshed.stopLossSuggestion > 2800.0)
+        assertTrue("Updated target (${refreshed.targetSuggestion}) must be above pivot",
+            refreshed.targetSuggestion > refreshed.pivotPrice)
+
+        // Ensure stale-level guard rejects mismatched pivot even if passed directly
+        val mismatchedTrent = staleTrent.copy(price = 3235.0, isLiveData = true)
+        val candidates = AppSignalGenerator.buildCompleteCandidates(
+            stocks = listOf(mismatchedTrent),
+            market = MarketUniverse.NSE,
+            riskProfile = RiskProfile(500_000.0, 1.0, 2.0, 20.0),
+            maxCount = 5
+        )
+        assertTrue("Mismatched stale pivot (7310 vs 3235) must be skipped", candidates.isEmpty())
     }
 }

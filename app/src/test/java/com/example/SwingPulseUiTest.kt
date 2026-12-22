@@ -494,8 +494,12 @@ class SwingPulseUiTest {
         composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_details_10"))
         composeRule.onNodeWithTag("signal_card_details_10").assertIsDisplayed()
         composeRule.onNodeWithText("REC QTY").assertIsDisplayed()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_copy_hal"))
+        composeRule.onNodeWithTag("signal_copy_hal").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_share_hal").assertIsDisplayed()
 
-        // Tap again to collapse
+        // Scroll header back into view and tap again to collapse
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_10"))
         composeRule.onNodeWithTag("signal_card_header_10").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("signal_card_details_10").assertDoesNotExist()

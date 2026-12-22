@@ -4,15 +4,20 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
 import android.util.Log
 import com.example.data.local.PreferencesRepository
+import com.example.security.ensureAppCheckProviderInstalled
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -35,6 +40,8 @@ class AutonomousTelegramJobService : JobService() {
         activeJob = serviceScope.launch {
             var shouldReschedule = false
             try {
+                // On cold background starts MainActivity.onCreate() has not run yet.
+                ensureAppCheckProviderInstalled(applicationContext)
                 val report = MultiAgentSignalDesk.syncTelegramAndRunAgents(
                     context = applicationContext,
                     useAi = true
@@ -44,13 +51,14 @@ class AutonomousTelegramJobService : JobService() {
                 val gradeBit = if (gradeReport.newlyGraded > 0) " • ${gradeReport.newlyGraded} graded" else ""
                 val status = when {
                     !report.lastError.isNullOrBlank() && report.signalsCreated == 0 ->
-                        "BG $timeStr$gradeBit • ${report.lastError.take(56)}"
+                        "BG $timeStr$gradeBit • ${report.lastError.take(96)}"
                     !report.lastError.isNullOrBlank() ->
-                        "BG $timeStr • ${report.signalsCreated} sig$gradeBit | ${report.lastError.take(36)}"
+                        "BG $timeStr • ${report.signalsCreated} sig$gradeBit | ${report.lastError.take(72)}"
                     else ->
                         "BG $timeStr • ${report.agentTrace}$gradeBit"
                 }
                 PreferencesRepository(applicationContext).setLastAutonomousSyncLabel(status)
+                shouldReschedule = isTransientSyncError(report.lastError)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -85,6 +93,11 @@ class AutonomousTelegramJobService : JobService() {
             return result == JobScheduler.RESULT_SUCCESS
         }
 
+        fun scheduleIfNeeded(context: Context, wifiOnly: Boolean = true): Boolean {
+            if (isScheduled(context)) return true
+            return schedule(context, wifiOnly = wifiOnly)
+        }
+
         fun cancel(context: Context) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             scheduler.cancel(JOB_ID_AUTONOMOUS_TELEGRAM)
@@ -93,6 +106,44 @@ class AutonomousTelegramJobService : JobService() {
         fun isScheduled(context: Context): Boolean {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
             return scheduler.allPendingJobs.any { it.id == JOB_ID_AUTONOMOUS_TELEGRAM }
+        }
+
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+            return pm.isIgnoringBatteryOptimizations(context.packageName)
+        }
+
+        private fun isTransientSyncError(error: String?): Boolean {
+            if (error.isNullOrBlank()) return false
+            val low = error.lowercase()
+            return "timed out" in low ||
+                "network error" in low ||
+                "cannot resolve" in low ||
+                "connection refused" in low ||
+                "http 429" in low ||
+                "http 5" in low
+        }
+    }
+}
+
+/** Re-registers the background Telegram job after device reboot or app updates. */
+class TelegramJobBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val prefs = PreferencesRepository(appContext).preferencesFlow.first()
+                if (prefs.autonomousBackgroundSync && prefs.hasTelegramToken) {
+                    AutonomousTelegramJobService.schedule(appContext, wifiOnly = prefs.wifiOnlySync)
+                }
+            } catch (e: Exception) {
+                Log.w(JOB_TAG, "Boot reschedule failed: ${e.javaClass.simpleName}")
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 }

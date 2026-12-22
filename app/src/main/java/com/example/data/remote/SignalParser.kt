@@ -42,16 +42,52 @@ object SignalParser {
         RegexOption.IGNORE_CASE
     )
     private val stopRegex = Regex(
-        """(?i)(?:SL|STOP\s*LOSS|STOP|S/L)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
+        """(?i)\b(?:SL|STOP\s*LOSS|STOP|S/L)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
     )
     private val entryRegex = Regex(
-        """(?i)(?:ENTRY|BUY\s*AT|SELL\s*AT|CMP|ABOVE|BELOW|PRICE|AT|@)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
+        """(?i)\b(?:ENTRY|BUY\s*AT|SELL\s*AT|CMP|ABOVE|BELOW|PRICE|AT)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)|@\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
     )
     private val targetRegex = Regex(
-        """(?i)(?:TP\s*1?|TGT\s*1?|TARGET\s*1?|T1)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
+        """(?i)\b(?:TP\s*1?|TGT\s*1?|TARGET\s*1?|T1)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
     )
     private val target2Regex = Regex(
-        """(?i)(?:TP\s*2|TGT\s*2|TARGET\s*2|T2)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
+        """(?i)\b(?:TP\s*2|TGT\s*2|TARGET\s*2|T2)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*(\d+(?:[.,]\d+)?)"""
+    )
+    private val trailingNonPriceUnitRegex = Regex(
+        """^\s*(?:%|PCT\b|PERCENT\b|CR\b|CRORES?\b|LAKHS?\b|MN\b|BN\b|MILLIONS?\b|BILLIONS?\b|TONNES?\b|ACRES?\b|BPS\b|X\b|YEARS?\b|YRS?\b|MONTHS?\b|DAYS?\b|HRS?\b|FY\s*\d|Q[1-4]\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val proseMetricPrefixRegex = Regex(
+        """(?:REVENUE|PROFIT|PAT|EPS|EBITDA|MARGIN|CAGR|GROWTH|CAPACITY|GUIDANCE|SALES|CAPEX|ORDER|INCOME|DEBT|SHARE|VOLUMES?|FY\s*2\d|HIGHER|LOWER|MANAGEMENT|APPROXIMATELY|APPROX\.?|EPR|TAX|GST|DUTY|OBLIGATION|RECYCLING|RECYCLED|ALLOCATION|TARGETING)\s+$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val strictStopLabelRegex = Regex(
+        """(?i)\b(?:SL|STOP\s*LOSS|S/L)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*\d+(?:[.,]\d+)?"""
+    )
+    private val strictEntryLabelRegex = Regex(
+        """(?i)(?:\b(?:ENTRY|BUY\s*AT|SELL\s*AT|CMP)\s*[:=@\-]?\s*(?:₹|\$|RS\.?|INR|USD)?\s*\d+(?:[.,]\d+)?|\b(?:BUY|SELL|LONG|SHORT)\s+[#\$]?[A-Z][A-Z0-9&\-]{1,12}\s*(?:@|AT)\s*(?:₹|\$|RS\.?|INR|USD)?\s*\d+(?:[.,]\d+)?)"""
+    )
+    private val researchIndicatorRegexes = listOf(
+        Regex("""\bINDUSTRY\s+OVERVIEW\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bBUSINESS\s+MODEL\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bFINANCIAL\s+PERFORMANCE\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bMANAGEMENT\s+GUIDANCE\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bINVESTMENT\s+THESIS\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bKEY\s+RISKS\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bPRODUCT\s+SEGMENTS?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bGROWTH\s+DRIVERS?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bREGULATORY\s+(?:TAILWINDS?|CHANGES?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bCAPITAL\s+REQUIREMENTS?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bPROJECT\s+DELAYS?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:REVENUE|PROFIT|EBITDA|MARGIN)\s+(?:TARGET|TARGETS|GUIDANCE|GROWTH|CAGR)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bCONSOLIDATED\s+(?:REVENUE|EPS|PAT|EBITDA|RESULTS?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:EBITDA|PAT|EPS|CAGR|CAPEX|PBT)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:Q[1-4]|H[12])\s*FY\s*\d{2,4}\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bFY\s*2\d\s+TARGETS?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bVISION\s+20\d{2}\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:ANNUAL\s+REPORT|CONCALL|INVESTOR\s+PRESENTATION|EQUITY\s+RESEARCH|VALUATION)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:CRORES?|TONNES?|ACRES?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bEND-OF-LIFE\b""", RegexOption.IGNORE_CASE)
     )
     private val timeframeRegex = Regex(
         """(?i)\b(INTRADAY|BTST|STBT|SWING|POSITIONAL|SHORT\s*TERM|MEDIUM\s*TERM|DAILY|WEEKLY|4H|1H|15M)\b"""
@@ -62,15 +98,101 @@ object SignalParser {
     )
     private val excludedWords = setOf(
         "BUY", "SELL", "LONG", "SHORT", "AT", "ABOVE", "BELOW", "CMP", "ENTRY",
-        "SL", "STOP", "LOSS", "TGT", "TARGET", "TP", "SWING", "INTRADAY", "CALL",
-        "PUT", "NOW", "ONLY", "FOR", "THE", "AND", "WITH", "HIGH", "RISK", "RS", "INR", "USD"
+        "SL", "STOP", "LOSS", "TGT", "TARGET", "TARGETS", "TP", "SWING", "INTRADAY",
+        "CALL", "PUT", "NOW", "ONLY", "FOR", "THE", "AND", "WITH", "HIGH", "RISK",
+        "RS", "INR", "USD", "NEW", "ALL", "OLD", "OUT", "NOT", "BUT", "CAN", "MAY",
+        // Common uppercase prose / fundamental research headings
+        "VISION", "OVERVIEW", "MODEL", "INDIA", "INDIAN", "GLOBAL", "INDUSTRY",
+        "BUSINESS", "FINANCIAL", "PERFORMANCE", "MANAGEMENT", "GUIDANCE", "KEY",
+        "RISKS", "RISK", "CHALLENGES", "NEXT", "GROWTH", "DRIVERS", "REGULATORY",
+        "TAILWINDS", "POTENTIAL", "CHANGES", "PROJECT", "DELAYS", "CAPITAL",
+        "REQUIREMENTS", "INVESTMENT", "THESIS", "PRODUCT", "SEGMENTS", "SEGMENT",
+        "REVENUE", "PROFIT", "MARGIN", "EBITDA", "PAT", "EPS", "PBT", "CAGR",
+        "CAPEX", "YOY", "QOQ", "EPR", "BIS", "GST", "CR", "CRORE", "CRORES",
+        "LAKH", "LAKHS", "CAPACITY", "DOMESTIC", "IMPORTED", "ANNUAL", "REPORT",
+        "UPDATE", "SUMMARY", "RESULT", "RESULTS", "CONCALL", "NOTE", "ALERT",
+        "NEWS", "FLASH", "TOTAL", "NET", "GROSS", "DEBT", "EQUITY", "CASH", "FLOW",
+        "CONSOLIDATED", "PREVIOUS", "YEAR", "HIGHER", "LOWER", "COMMERCIAL",
+        "APPROVALS", "EXECUTION", "EXPOSURE", "COMPLEX", "INTEGRATED", "PLANT",
+        "UNITS", "BATCH", "ONLINE", "FORMAL", "STATUS", "DATE", "TIME", "WEEK",
+        "MONTH", "DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "STOCK", "MARKET",
+        "TRADE", "TRADING", "POSITION", "SIGNAL", "SETUP", "BULL", "BEAR", "INDEX",
+        "OPPORTUNITY", "RECYCLING", "RUBBER", "TYRE", "TYRES", "WASTE", "OMAN",
+        "SOUTH", "AFRICA", "SAUDI", "ARABIA", "ANDHRA", "PRADESH", "VARALE",
+        "FY", "FY24", "FY25", "FY26", "FY27", "FY28", "FY29", "FY30", "H1", "H2",
+        "Q1", "Q2", "Q3", "Q4", "UPTO", "FROM", "INTO", "OVER", "UNDER", "ABOUT",
+        "AFTER", "BEFORE", "DURING", "BETWEEN", "AMONG", "PLAN", "PLANS", "EXPECTED",
+        "BREAKOUT", "BULLISH", "BEARISH", "ACCUMULATE", "EXIT", "MORE", "LESS", "THAN",
+        "URGENT", "JACKPOT", "MULTIBAGGER", "GUARANTEED", "SURE", "SHOT", "INSIDER"
     )
 
-    fun looksLikeTradingSignal(text: String): Boolean {
+    /** Returns true when a message looks like a fundamental research note / earnings summary rather than a trade call. */
+    fun isFundamentalOrResearchPost(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val hasExplicitExecution = hasExplicitTradeExecution(trimmed)
+        if (hasExplicitExecution) return false
+        val hitCount = researchIndicatorRegexes.count { it.containsMatchIn(trimmed) }
+        return hitCount >= 2 || (trimmed.length > 500 && hitCount >= 1)
+    }
+
+    private fun hasExplicitTradeExecution(text: String): Boolean {
+        val hasStop = strictStopLabelRegex.containsMatchIn(text)
+        val hasEntry = strictEntryLabelRegex.containsMatchIn(text)
         val hasDir = buyKeywords.containsMatchIn(text) || sellKeywords.containsMatchIn(text)
-        val hasPrice = Regex("""\d{2,6}(?:\.\d+)?""").containsMatchIn(text)
-        val hasLevels = stopRegex.containsMatchIn(text) || targetRegex.containsMatchIn(text) || entryRegex.containsMatchIn(text)
-        return (hasDir && hasPrice) || (hasLevels && hasPrice)
+        return (hasEntry && hasStop) || (hasDir && hasStop && targetRegex.findAll(text).any { isValidPriceMatch(text, it, 1) })
+    }
+
+    private fun isValidPriceMatch(fullText: String, match: MatchResult, groupIndex: Int): Boolean {
+        val valueGroup = match.groups[groupIndex] ?: return false
+        val rawNum = valueGroup.value
+        val number = rawNum.cleanNumber()
+        if (number <= 0.0) return false
+
+        // Reject values immediately followed by %, Cr, tonnes, acres, years, etc.
+        val after = fullText.substring(valueGroup.range.last + 1, minOf(fullText.length, valueGroup.range.last + 20))
+        if (trailingNonPriceUnitRegex.containsMatchIn(after)) return false
+
+        // Reject matches preceded by financial-report metric nouns (e.g., "Revenue target: ₹1,000", "CAGR Above 25")
+        val beforeStart = (match.range.first - 28).coerceAtLeast(0)
+        val before = fullText.substring(beforeStart, match.range.first)
+        if (proseMetricPrefixRegex.containsMatchIn(before)) return false
+
+        // Reject bare 4-digit calendar years (1990..2035) when not preceded by currency symbol
+        val matchedSnippet = match.value
+        val hasCurrency = Regex("""(?:₹|\$|RS\.?|INR|USD)""", RegexOption.IGNORE_CASE).containsMatchIn(matchedSnippet)
+        if (!hasCurrency && rawNum.matches(Regex("""(?:199\d|20[0-3]\d)"""))) return false
+
+        return true
+    }
+
+    private fun findFirstValidPrice(text: String, regex: Regex): Double {
+        for (match in regex.findAll(text)) {
+            val groupIdx = if (match.groups[1] != null) 1 else if (match.groups.size > 2 && match.groups[2] != null) 2 else continue
+            if (isValidPriceMatch(text, match, groupIdx)) {
+                return match.groups[groupIdx]!!.value.cleanNumber()
+            }
+        }
+        return 0.0
+    }
+
+    fun looksLikeTradingSignal(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        if (isFundamentalOrResearchPost(trimmed)) return false
+
+        val hasDir = buyKeywords.containsMatchIn(trimmed) || sellKeywords.containsMatchIn(trimmed)
+        val entry = findFirstValidPrice(trimmed, entryRegex)
+        val stop = findFirstValidPrice(trimmed, stopRegex)
+        val tp1 = findFirstValidPrice(trimmed, targetRegex)
+        val hasValidLevel = entry > 0.0 || stop > 0.0 || tp1 > 0.0
+
+        val hasTickerCue = tickerHashRegex.containsMatchIn(trimmed) || tickerLabelRegex.containsMatchIn(trimmed)
+        return when {
+            hasValidLevel && (hasDir || (stop > 0.0 && (entry > 0.0 || tp1 > 0.0))) -> true
+            hasDir && hasTickerCue && hasValidLevel -> true
+            else -> false
+        }
     }
 
     fun parse(rawText: String): ParsedSignal {
@@ -81,10 +203,10 @@ object SignalParser {
         }
 
         val symbol = extractSymbol(rawText)
-        val entry = entryRegex.find(rawText)?.groupValues?.getOrNull(1)?.cleanNumber() ?: 0.0
-        val stop = stopRegex.find(rawText)?.groupValues?.getOrNull(1)?.cleanNumber() ?: 0.0
-        val tp1 = targetRegex.find(rawText)?.groupValues?.getOrNull(1)?.cleanNumber() ?: 0.0
-        val tp2 = target2Regex.find(rawText)?.groupValues?.getOrNull(1)?.cleanNumber() ?: 0.0
+        val entry = findFirstValidPrice(rawText, entryRegex)
+        val stop = findFirstValidPrice(rawText, stopRegex)
+        val tp1 = findFirstValidPrice(rawText, targetRegex)
+        val tp2 = findFirstValidPrice(rawText, target2Regex)
         val tf = timeframeRegex.find(rawText)?.groupValues?.getOrNull(1)?.uppercase() ?: "SWING"
 
         return ParsedSignal(
@@ -109,7 +231,11 @@ object SignalParser {
         }
         Regex("""\b([A-Z]{2,10}(?:&[A-Z]{1,4})?)\b""").findAll(text).forEach { m ->
             val candidate = m.groupValues[1]
-            if (candidate !in excludedWords) return candidate
+            if (candidate in excludedWords) return@forEach
+            // Ignore uppercase headings immediately followed by a year (e.g. "VISION 2029")
+            val after = text.substring(m.range.last + 1, minOf(text.length, m.range.last + 8))
+            if (Regex("""^\s+20\d{2}\b""").containsMatchIn(after)) return@forEach
+            return candidate
         }
         return "UNKNOWN"
     }

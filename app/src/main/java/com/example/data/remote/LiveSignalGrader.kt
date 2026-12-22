@@ -324,7 +324,7 @@ object LiveSignalGrader {
                     outcome = SignalOutcome.DATA_GAP.name,
                     reasonCode = SignalReasonCode.DATA_GAP.name,
                     gradedAtMillis = nowMillis,
-                    gradeNote = "Price history unavailable from Yahoo Finance after ${elapsedCalDays}d."
+                    gradeNote = "Price history unavailable from NSE MCP & Yahoo Finance after ${elapsedCalDays}d."
                 )
             } else {
                 signal.copy(
@@ -509,7 +509,9 @@ object LiveSignalGrader {
     suspend fun gradePendingSignals(
         context: Context,
         nowMillis: Long = System.currentTimeMillis(),
-        historyFetcher: suspend (String) -> List<DatedCandle>? = { yahooSym -> fetchDatedCandles(yahooSym) }
+        historyFetcher: suspend (String) -> List<DatedCandle>? = { yahooSym ->
+            fetchDatedCandlesWithNseMcpPrimary(yahooSym)
+        }
     ): GradingReport = withContext(Dispatchers.IO) {
         val db = AppDatabase.getInstance(context)
         val dao = db.trackedSignalDao()
@@ -591,6 +593,16 @@ object LiveSignalGrader {
             stillPending = stillPending,
             fetchErrorNote = errNote
         )
+    }
+
+    private suspend fun fetchDatedCandlesWithNseMcpPrimary(yahooSymbol: String): List<DatedCandle>? {
+        // NSE equities (e.g. HAL.NS): prefer official NSE MCP bhavcopy, then fall back to Yahoo.
+        if (yahooSymbol.endsWith(".NS", ignoreCase = true)) {
+            val nseSymbol = yahooSymbol.removeSuffix(".NS").removeSuffix(".ns")
+            val mcpBars = runCatching { NseMcpClient.fetchDatedCandles(nseSymbol, lookbackDays = 365) }.getOrNull()
+            if (!mcpBars.isNullOrEmpty()) return mcpBars
+        }
+        return fetchDatedCandles(yahooSymbol)
     }
 
     private fun fetchDatedCandles(yahooSymbol: String, range: String = "1y"): List<DatedCandle>? {

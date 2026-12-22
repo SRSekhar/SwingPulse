@@ -90,10 +90,20 @@ class AiRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
-            Log.w(TAG, "Primary model transient error; failing over to $FALLBACK_MODEL", e)
+            if (!isTransientFailure(e)) {
+                Log.e(TAG, "Primary model non-transient error (${e.javaClass.simpleName}): ${e.message?.take(180)}")
+                throw e
+            }
+            Log.w(TAG, "Primary model transient error (${e.javaClass.simpleName}: ${e.message?.take(120)}); failing over to $FALLBACK_MODEL", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Fallback model $FALLBACK_MODEL failed (${e.javaClass.simpleName}): ${e.message?.take(180)}", e)
+            throw e
+        }
     }
 
     // 1. General streaming text models (Ask AI, Market Pulse Brief, Rotation Commentary)
@@ -226,7 +236,8 @@ class AiRepository {
             appendLine("You are Agent 1 (Signal Reader & File Extractor) for a disciplined swing-trading desk.")
             appendLine("Read the message text, caption, and any attached file (PDF, chart screenshot, tip card, CSV, or text note).")
             appendLine("Extract every distinct actionable stock/F&O trade setup (up to 8). If no trade idea is present, return an empty signals array.")
-            appendLine("Never invent prices that are not shown or implied; use 0 for missing entry/stop/target values.")
+            appendLine("STRICT RULE: Ignore fundamental analysis posts, industry overviews, earnings summaries, management guidance, capex plans, investment theses, revenue/EBITDA/PAT/CAGR/FY targets, and 'Vision 20XX' projections. Never convert revenue, margin, EPS, capacity, or percentage figures into entry/stop/target prices.")
+            appendLine("Only extract a signal when there is a real actionable trade call (ticker + direction or explicit trade entry/stop-loss/target levels). Never invent prices; use 0 for missing values.")
             if (!attachmentName.isNullOrBlank()) {
                 appendLine("Attachment name: $attachmentName (${mimeType.orEmpty()})")
             }
@@ -257,6 +268,9 @@ class AiRepository {
             sb.toString()
         }
 
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("Empty AI response from extractor model")
+        }
         val json = JSONObject(rawJson)
         val summary = json.optString("documentSummary", "Analyzed message content.")
         val arr = json.optJSONArray("signals")
@@ -310,6 +324,9 @@ class AiRepository {
             sb.toString()
         }
 
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("Empty AI response from screener model")
+        }
         val json = JSONObject(rawJson)
         val stagesArray = json.optJSONArray("stages")
         val stages = mutableSetOf<StockStage>()
@@ -388,6 +405,9 @@ class AiRepository {
             sb.toString()
         }
 
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("Empty AI response from auditor model")
+        }
         val json = JSONObject(rawJson)
         val flagsArr = json.optJSONArray("redFlags")
         val flags = buildList {

@@ -1,8 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -20,6 +25,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +47,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -97,6 +106,7 @@ import com.example.data.model.TradeJournalEntity
 import com.example.data.remote.APP_SIGNAL_PREFIX
 import com.example.data.remote.FNO_SIGNAL_PREFIX
 import com.example.data.remote.FnoSignalGenerator
+import com.example.data.remote.MultiAgentSignalDesk
 import com.example.data.remote.SignalAlertNotifier
 import com.example.data.remote.SignalParser
 import com.example.ui.components.EmptyStateView
@@ -855,6 +865,7 @@ fun SignalsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SignalAuditCard(
     signal: TelegramSignalEntity,
@@ -865,6 +876,7 @@ private fun SignalAuditCard(
     onSendToRiskCalc: () -> Unit = {},
     onLogToJournal: () -> Unit
 ) {
+    val context = LocalContext.current
     var expanded by rememberSaveable(signal.id) { mutableStateOf(false) }
     var expandedRaw by remember(signal.id) { mutableStateOf(false) }
     val flags = remember(signal.redFlags) {
@@ -1117,27 +1129,52 @@ private fun SignalAuditCard(
                     )
                 }
                 AnimatedVisibility(visible = expandedRaw) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = SurfaceElevated,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    ) {
-                        Text(
-                            signal.rawMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SurfaceElevated,
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(
+                                    signal.rawMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cb?.setPrimaryClip(ClipData.newPlainText("SwingPulse raw signal", signal.rawMessage))
+                                            Toast.makeText(context, "Copied raw message", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.testTag("signal_copy_raw_${signal.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy raw message", modifier = Modifier.size(15.dp), tint = CyanSecondary)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Copy raw", color = CyanSecondary, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+                val sharePayload = remember(signal, currency) {
+                    MultiAgentSignalDesk.formatSignalForShare(signal, currency)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
                         if (signal.entryPrice > 0 && signal.stopLoss > 0) {
                             TextButton(onClick = onLogToJournal) {
                                 Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp), tint = EmeraldBright)
@@ -1152,6 +1189,33 @@ private fun SignalAuditCard(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text("Risk Calc", color = VioletAccent, style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                        TextButton(
+                            onClick = {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cb?.setPrimaryClip(ClipData.newPlainText("SwingPulse ${signal.symbol}", sharePayload))
+                                Toast.makeText(context, "Copied ${signal.symbol} signal", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("signal_copy_${signal.symbol.lowercase()}")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy signal", modifier = Modifier.size(16.dp), tint = CyanSecondary)
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Copy", color = CyanSecondary, style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "SwingPulse ${signal.direction} ${signal.symbol}")
+                                    putExtra(Intent.EXTRA_TEXT, sharePayload)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share ${signal.symbol} signal"))
+                            },
+                            modifier = Modifier.testTag("signal_share_${signal.symbol.lowercase()}")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share signal", modifier = Modifier.size(16.dp), tint = TextPrimary)
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Share", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
                         }
                         if (!signal.isRead) {
                             TextButton(onClick = onMarkRead) {
