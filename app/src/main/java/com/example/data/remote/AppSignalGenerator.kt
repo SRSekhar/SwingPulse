@@ -7,6 +7,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.EventRiskLevel
 import com.example.data.local.MarketCatalog
 import com.example.data.local.ProTradeDesk
+import com.example.data.local.SignalDeduper
 import com.example.data.local.TradeCostMode
 import com.example.data.local.TradeCostsAndEvents
 import com.example.data.model.AuditVerdict
@@ -19,6 +20,8 @@ import com.example.data.model.TelegramSignalEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.floor
@@ -52,6 +55,7 @@ data class GeneratedSignalCandidate(
 )
 
 object AppSignalGenerator {
+    private val genMutex = Mutex()
 
     /**
      * Pure deterministic generator producing complete institutional swing setups
@@ -212,35 +216,40 @@ object AppSignalGenerator {
         useAiEnrichment: Boolean = false,
         stocksOverride: List<StockItem>? = null
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        val db = AppDatabase.getInstance(context)
-        val signalDao = db.signalDao()
-        val existing = signalDao.observeAllSignals().first()
-        val cutoff = System.currentTimeMillis() - DEDUPE_WINDOW_MS
+        genMutex.withLock {
+            val db = AppDatabase.getInstance(context)
+            val signalDao = db.signalDao()
+            val nowMs = System.currentTimeMillis()
+            val existing = signalDao.getAllSignalsSnapshot()
+            val cutoff = nowMs - DEDUPE_WINDOW_MS
 
-        val pool = (stocksOverride ?: MarketCatalog.allStocks).filter { it.market == market }
-        val livePool = pool.filter { it.isLiveData }
-        if (livePool.isEmpty()) {
-            return@withContext 0 to "Live ${market.label} prices not loaded yet — refresh market data before generating stock signals."
-        }
+            val pool = (stocksOverride ?: MarketCatalog.allStocks).filter { it.market == market }
+            val livePool = pool.filter { it.isLiveData }
+            if (livePool.isEmpty()) {
+                return@withLock 0 to "Live ${market.label} prices not loaded yet — refresh market data before generating stock signals."
+            }
 
-        val recentGeneratedSymbols = existing
-            .filter { it.sourceChat.startsWith(APP_SIGNAL_PREFIX) && it.receivedAtMillis >= cutoff }
-            .map { it.symbol.uppercase() }
-            .toSet()
+            val recentGeneratedSymbols = existing
+                .filter {
+                    it.sourceChat.startsWith(APP_SIGNAL_PREFIX) &&
+                        (it.receivedAtMillis >= cutoff || SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMs))
+                }
+                .map { it.symbol.uppercase() }
+                .toMutableSet()
 
-        val breadth = MarketCatalog.computeLiveBreadth(market, livePool)
-        val candidates = buildCompleteCandidates(
-            stocks = livePool,
-            market = market,
-            riskProfile = prefs.riskProfile,
-            maxCount = maxCount + recentGeneratedSymbols.size,
-            breadthOverride = breadth
-        ).filterNot { it.stock.symbol.uppercase() in recentGeneratedSymbols }
-            .take(maxCount)
+            val breadth = MarketCatalog.computeLiveBreadth(market, livePool)
+            val candidates = buildCompleteCandidates(
+                stocks = livePool,
+                market = market,
+                riskProfile = prefs.riskProfile,
+                maxCount = maxCount + recentGeneratedSymbols.size,
+                breadthOverride = breadth
+            ).filterNot { it.stock.symbol.uppercase() in recentGeneratedSymbols }
+                .take(maxCount)
 
-        if (candidates.isEmpty()) {
-            return@withContext 0 to "No fresh setups (existing generated signals are already active today)."
-        }
+            if (candidates.isEmpty()) {
+                return@withLock 0 to "No fresh setups (existing generated signals are already active today)."
+            }
 
         var saved = 0
         var lastNote: String? = null
@@ -303,6 +312,7 @@ object AppSignalGenerator {
             )
 
             val insertedId = signalDao.insertSignal(entity)
+            recentGeneratedSymbols.add(c.stock.symbol.uppercase())
             LiveSignalGrader.recordStockSignal(
                 context = context,
                 candidate = c,
@@ -321,5 +331,6 @@ object AppSignalGenerator {
         }
 
         saved to lastNote
+        }
     }
 }

@@ -23,6 +23,7 @@ import com.example.data.model.TelegramSignalEntity
 import com.example.data.model.TrackedSignalEntity
 import com.example.data.model.TradeJournalEntity
 import com.example.data.model.WatchlistEntity
+import com.example.data.local.SignalDeduper
 import com.example.data.local.SignalScorecardEngine
 import com.example.data.remote.AiRepository
 import com.example.data.remote.AppSignalGenerator
@@ -291,6 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pollingJob: Job? = null
     private val isSyncingTelegram = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var lastAutoGradeMillis: Long = 0L
 
     // Trade Journal
     val journalTrades: StateFlow<List<TradeJournalEntity>> = journalDao.observeAllTrades()
@@ -345,6 +347,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startTelegramPolling()
                 }
             }
+            cleanupDuplicateSignalsSafely()
+            maybeAutoGradePendingSignals()
         }
         viewModelScope.launch {
             preferences.collect { prefs ->
@@ -359,6 +363,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if ((!prefs.hasTelegramToken || !prefs.telegramAutoPoll) && pollingJob?.isActive == true) {
                     stopTelegramPolling()
                 }
+            }
+        }
+    }
+
+    private suspend fun cleanupDuplicateSignalsSafely() {
+        try {
+            val all = signalDao.getAllSignalsSnapshot()
+            val dupIds = SignalDeduper.findDuplicateIds(all)
+            if (dupIds.isNotEmpty()) {
+                val removed = signalDao.deleteSignalsByIds(dupIds)
+                Log.i(TAG, "Cleaned up $removed duplicate signal(s)")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Duplicate cleanup skipped: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun maybeAutoGradePendingSignals(minIntervalMs: Long = 60L * 60L * 1000L) {
+        val now = System.currentTimeMillis()
+        if (_isGradingSignals.value) return
+        if (lastAutoGradeMillis > 0L && (now - lastAutoGradeMillis) < minIntervalMs) return
+        viewModelScope.launch {
+            val pending = runCatching { trackedSignalDao.getPendingSignals() }.getOrDefault(emptyList())
+            if (pending.isEmpty()) return@launch
+            lastAutoGradeMillis = now
+            _isGradingSignals.value = true
+            try {
+                LiveSignalGrader.gradePendingSignals(getApplication(), nowMillis = now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Auto EOD grading skipped: ${e.javaClass.simpleName}")
+            } finally {
+                _isGradingSignals.value = false
             }
         }
     }
@@ -433,9 +473,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (prefs.telegramAutoPoll) {
-                viewModelScope.launch { syncTelegramInternal() }
+                if (pollingJob?.isActive != true) {
+                    startTelegramPolling()
+                } else {
+                    viewModelScope.launch { syncTelegramInternal() }
+                }
             }
         }
+        maybeAutoGradePendingSignals()
         if (!_isUnlocked.value) return
         val timeoutSec = prefs.autoLockSeconds
         if (timeoutSec >= 0 && lastBackgroundMillis > 0L) {
@@ -1089,31 +1134,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stocksOverride = _allStocks.value
             )
             val err = report.lastError
-            val isFatalTelegramErr = !err.isNullOrBlank() && (
-                err.contains("HTTP 401", ignoreCase = true) ||
-                    err.contains("HTTP 404", ignoreCase = true) ||
-                    err.contains("HTTP 409", ignoreCase = true) ||
-                    err.contains("getUpdates failed", ignoreCase = true) ||
-                    err.contains("No Telegram Bot Token", ignoreCase = true)
-                )
+            val isFatalTelegramErr = MultiAgentSignalDesk.isFatalTelegramErrorMessage(err)
+            val isTransientTelegramErr = MultiAgentSignalDesk.isTransientTelegramErrorMessage(err)
             if (isFatalTelegramErr) {
                 _signalAuditError.value = err
                 _telegramStatus.value = TelegramStatus.Error(err!!)
             } else {
-                if (!err.isNullOrBlank()) {
-                    _signalAuditError.value = err
-                }
                 val botName = resolvedName ?: "Telegram Bot"
-                _telegramStatus.value = TelegramStatus.Connected(botName, report.agentTrace)
-                prefsRepo.setLastAutonomousSyncLabel("Synced • ${report.agentTrace}")
+                if (isTransientTelegramErr) {
+                    _telegramStatus.value = TelegramStatus.Connected(
+                        botUsername = botName,
+                        lastSyncLabel = "Reconnecting… (${err.orEmpty().take(56)})"
+                    )
+                } else {
+                    if (!err.isNullOrBlank()) {
+                        _signalAuditError.value = err
+                    }
+                    val label = report.agentTrace.ifBlank { prefs.lastAutonomousSyncLabel }
+                    _telegramStatus.value = TelegramStatus.Connected(botName, label)
+                    if (report.agentTrace.isNotBlank() && report.agentTrace != "Sync already active") {
+                        prefsRepo.setLastAutonomousSyncLabel("Synced • ${report.agentTrace}")
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Telegram poll error: ${e.javaClass.simpleName}")
-            _telegramStatus.value = TelegramStatus.Error(
-                TelegramClient.describeError(e, prefix = "Telegram sync error")
-            )
+            val errMsg = TelegramClient.describeError(e, prefix = "Telegram sync error")
+            val hadConnectedBot = _telegramStatus.value is TelegramStatus.Connected ||
+                preferences.value.lastTelegramBotUsername.isNotBlank() ||
+                preferences.value.hasTelegramToken
+            if (MultiAgentSignalDesk.isTransientTelegramError(e) && hadConnectedBot) {
+                val botName = (_telegramStatus.value as? TelegramStatus.Connected)?.botUsername
+                    ?.takeIf { it.isNotBlank() }
+                    ?: preferences.value.lastTelegramBotUsername.ifBlank { "Telegram Bot" }
+                _telegramStatus.value = TelegramStatus.Connected(
+                    botUsername = botName,
+                    lastSyncLabel = "Reconnecting… (${e.javaClass.simpleName})"
+                )
+            } else {
+                _telegramStatus.value = TelegramStatus.Error(errMsg)
+            }
         } finally {
             isSyncingTelegram.set(false)
             _isAuditingSignal.value = false
@@ -1296,6 +1358,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val generatedAt = System.currentTimeMillis()
+            val dayStart = SignalDeduper.startOfLocalDay(generatedAt)
+            val existingToday = signalDao.getSignalsSince(dayStart)
+            if (existingToday.any {
+                    SignalDeduper.isDuplicateCandidate(
+                        existing = it,
+                        telegramUpdateId = telegramUpdateId,
+                        symbol = finalSymbol,
+                        direction = finalDir,
+                        entryPrice = finalEntry,
+                        stopLoss = finalSl,
+                        sourceChat = sourceChat,
+                        nowMillis = generatedAt
+                    )
+                }
+            ) {
+                postMessage("Duplicate signal skipped: $finalSymbol ($finalDir) already audited today.")
+                return
+            }
+
             val draftEntity = TelegramSignalEntity(
                 telegramUpdateId = telegramUpdateId,
                 sourceChat = sourceChat,

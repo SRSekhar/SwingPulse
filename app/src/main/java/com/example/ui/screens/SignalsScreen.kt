@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.AppPreferences
 import com.example.data.local.JournalAnalyticsEngine
 import com.example.data.local.ProTradeDesk
+import com.example.data.local.SignalDeduper
 import com.example.data.model.AuditVerdict
 import com.example.data.model.MarketUniverse
 import com.example.data.model.TelegramSignalEntity
@@ -184,28 +185,44 @@ fun SignalsScreen(
         if (uri != null) onAnalyzeFileUri(uri)
     }
 
+    var dateScope by rememberSaveable { mutableStateOf("TODAY") }
     var filterMode by remember { mutableStateOf("ALL") }
     var botPanelExpanded by rememberSaveable { mutableStateOf(false) }
     var deskPanelExpanded by rememberSaveable { mutableStateOf(false) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showCloudNote by remember { mutableStateOf(false) }
 
-    val filtered = remember(signals, filterMode) {
+    val nowMillis = remember(signals) { System.currentTimeMillis() }
+    val todaySignals = remember(signals, nowMillis) {
+        signals.filter { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
+    }
+    val pastSignals = remember(signals, nowMillis) {
+        signals.filterNot { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
+    }
+    val scopedSignals = remember(signals, todaySignals, pastSignals, dateScope) {
+        when (dateScope) {
+            "TODAY" -> todaySignals
+            "PAST" -> pastSignals
+            else -> signals
+        }
+    }
+
+    val filtered = remember(scopedSignals, filterMode) {
         when (filterMode) {
-            "PASS" -> signals.filter { it.verdict == AuditVerdict.PASS.name }
-            "CAUTION" -> signals.filter { it.verdict == AuditVerdict.CAUTION.name }
-            "REJECT" -> signals.filter { it.verdict == AuditVerdict.REJECT.name }
-            "UNREAD" -> signals.filter { !it.isRead }
-            "APP GEN" -> signals.filter {
+            "PASS" -> scopedSignals.filter { it.verdict == AuditVerdict.PASS.name }
+            "CAUTION" -> scopedSignals.filter { it.verdict == AuditVerdict.CAUTION.name }
+            "REJECT" -> scopedSignals.filter { it.verdict == AuditVerdict.REJECT.name }
+            "UNREAD" -> scopedSignals.filter { !it.isRead }
+            "APP GEN" -> scopedSignals.filter {
                 it.sourceChat.startsWith(APP_SIGNAL_PREFIX) || it.sourceChat.startsWith(FNO_SIGNAL_PREFIX)
             }
-            "F&O" -> signals.filter {
+            "F&O" -> scopedSignals.filter {
                 it.sourceChat.startsWith(FNO_SIGNAL_PREFIX) || it.timeframe.startsWith("F&O")
             }
-            "TELEGRAM" -> signals.filterNot {
+            "TELEGRAM" -> scopedSignals.filterNot {
                 it.sourceChat.startsWith(APP_SIGNAL_PREFIX) || it.sourceChat.startsWith(FNO_SIGNAL_PREFIX)
             }
-            else -> signals
+            else -> scopedSignals
         }
     }
 
@@ -781,34 +798,98 @@ fun SignalsScreen(
             }
         }
 
-        // Filter Chips
+        // Date Scope + Filter Chips (defaults to TODAY, hiding past signals until toggled)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("ALL", "APP GEN", "F&O", "TELEGRAM", "PASS", "CAUTION", "REJECT", "UNREAD").forEach { mode ->
-                    FilterChip(
-                        selected = filterMode == mode,
-                        onClick = { filterMode = mode },
-                        label = { Text(mode, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = SurfaceCard,
-                            selectedContainerColor = EmeraldDim,
-                            selectedLabelColor = EmeraldBright
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "TODAY" to "Today (${todaySignals.size})",
+                        "PAST" to "Past (${pastSignals.size})",
+                        "ALL" to "All (${signals.size})"
+                    ).forEach { (scope, label) ->
+                        FilterChip(
+                            selected = dateScope == scope,
+                            onClick = { dateScope = scope },
+                            label = {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (dateScope == scope) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            modifier = Modifier.testTag("signals_date_${scope.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = SurfaceCard,
+                                selectedContainerColor = CyanSecondary.copy(alpha = 0.22f),
+                                selectedLabelColor = CyanSecondary
+                            )
                         )
-                    )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("ALL", "APP GEN", "F&O", "TELEGRAM", "PASS", "CAUTION", "REJECT", "UNREAD").forEach { mode ->
+                        FilterChip(
+                            selected = filterMode == mode,
+                            onClick = { filterMode = mode },
+                            label = { Text(mode, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = SurfaceCard,
+                                selectedContainerColor = EmeraldDim,
+                                selectedLabelColor = EmeraldBright
+                            )
+                        )
+                    }
                 }
             }
         }
 
         if (filtered.isEmpty()) {
             item {
-                EmptyStateView(
-                    icon = Icons.Rounded.Send,
-                    title = "No signals audited yet",
-                    subtitle = "Connect your Telegram Bot token or tap 'Paste & Audit' to analyze, score, and risk-size a trading signal."
-                )
+                if (dateScope == "TODAY" && pastSignals.isNotEmpty() && filterMode == "ALL") {
+                    GlassCard(borderColor = BorderHairline) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Send, contentDescription = null, tint = TextMuted, modifier = Modifier.size(28.dp))
+                            Text(
+                                "No signals yet today",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                "${pastSignals.size} older signal(s) are tucked away in Past to keep today's feed clean.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            OutlinedButton(
+                                onClick = { dateScope = "PAST" },
+                                modifier = Modifier.height(48.dp).testTag("signals_view_past_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CyanSecondary.copy(alpha = 0.5f))
+                            ) {
+                                Text("View Past (${pastSignals.size})", color = CyanSecondary)
+                            }
+                        }
+                    }
+                } else {
+                    EmptyStateView(
+                        icon = Icons.Rounded.Send,
+                        title = if (dateScope == "TODAY") "No signals today yet" else "No signals match filter",
+                        subtitle = if (dateScope == "TODAY") {
+                            "Connect your Telegram Bot token, generate setups, or tap 'Paste & Audit' to analyze a signal."
+                        } else {
+                            "Try switching to All dates or clearing the category filter."
+                        }
+                    )
+                }
             }
         } else {
             items(filtered, key = { it.id }) { signal ->

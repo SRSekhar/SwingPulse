@@ -9,6 +9,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.EventRiskLevel
 import com.example.data.local.MarketCatalog
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SignalDeduper
 import com.example.data.local.TradeCostsAndEvents
 import com.example.data.model.AuditVerdict
 import com.example.data.model.MarketUniverse
@@ -20,11 +21,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.nio.charset.Charset
 
 private const val DESK_TAG = "MultiAgentDesk"
@@ -60,6 +64,52 @@ data class AttachmentPayload(
 object MultiAgentSignalDesk {
 
     private val textExtensions = setOf("txt", "csv", "md", "tsv", "log", "json")
+    private val syncMutex = Mutex()
+
+    /** True for temporary network/doze/overlap failures where Telegram should stay Connected and retry. */
+    fun isTransientTelegramError(error: Throwable): Boolean {
+        if (error is UnknownHostException ||
+            error is SocketTimeoutException ||
+            error is ConnectException ||
+            error is SSLException ||
+            error is TimeoutCancellationException ||
+            error is IOException
+        ) return true
+        val msg = error.message.orEmpty().lowercase()
+        return isTransientTelegramErrorMessage(msg)
+    }
+
+    fun isTransientTelegramErrorMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val low = message.lowercase()
+        return "unable to resolve host" in low ||
+            "cannot resolve" in low ||
+            "timed out" in low ||
+            "connection refused" in low ||
+            "connection reset" in low ||
+            "network error" in low ||
+            "tls/ssl" in low ||
+            "terminated by other getupdates" in low ||
+            "http 429" in low ||
+            "rate limited" in low ||
+            "http 5" in low ||
+            "bad gateway" in low ||
+            "service unavailable" in low
+    }
+
+    /** True only when the Bot Token/webhook itself needs user action to fix. */
+    fun isFatalTelegramErrorMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        if (isTransientTelegramErrorMessage(message)) return false
+        val low = message.lowercase()
+        return "http 401" in low ||
+            "unauthorized" in low ||
+            "http 404" in low ||
+            "not found" in low ||
+            "no telegram bot token" in low ||
+            "webhook is active" in low ||
+            "can't use getupdates method while webhook" in low
+    }
 
     fun inferMimeType(fileName: String?, explicitMime: String?): String {
         val cleanMime = explicitMime?.trim()?.lowercase().orEmpty()
@@ -448,6 +498,31 @@ object MultiAgentSignalDesk {
             }
 
             val generatedAt = System.currentTimeMillis()
+            val dayStart = SignalDeduper.startOfLocalDay(generatedAt)
+            val isDuplicateByUpdate = telegramUpdateId > 0L &&
+                signalDao.countByUpdateAndSymbol(telegramUpdateId, finalSymbol, finalDir) > 0
+            val sameDayExisting = if (!isDuplicateByUpdate) {
+                signalDao.getSignalsSince(dayStart)
+            } else {
+                emptyList()
+            }
+            val isDuplicate = isDuplicateByUpdate || sameDayExisting.any {
+                SignalDeduper.isDuplicateCandidate(
+                    existing = it,
+                    telegramUpdateId = telegramUpdateId,
+                    symbol = finalSymbol,
+                    direction = finalDir,
+                    entryPrice = finalEntry,
+                    stopLoss = finalSl,
+                    sourceChat = if (attachment != null) "$sourceChat • ${attachment.fileName}" else sourceChat,
+                    nowMillis = generatedAt
+                )
+            }
+            if (isDuplicate) {
+                Log.i(DESK_TAG, "Skipped duplicate signal for $finalSymbol ($finalDir)")
+                continue
+            }
+
             val entity = TelegramSignalEntity(
                 telegramUpdateId = telegramUpdateId,
                 sourceChat = if (attachment != null) "$sourceChat • ${attachment.fileName}" else sourceChat,
@@ -515,90 +590,102 @@ object MultiAgentSignalDesk {
         defaultMarket: MarketUniverse = MarketUniverse.NSE,
         aiRepo: AiRepository = AiRepository(),
         useAi: Boolean = true,
-        stocksOverride: List<com.example.data.model.StockItem>? = null
+        stocksOverride: List<com.example.data.model.StockItem>? = null,
+        skipIfBusy: Boolean = false
     ): AgentSyncReport = withContext(Dispatchers.IO) {
-        val prefs = PreferencesRepository(context).preferencesFlow.first()
-        val token = tokenOverride?.takeIf { it.isNotBlank() } ?: prefs.telegramBotToken
-        if (token.isBlank()) return@withContext AgentSyncReport(lastError = "No Telegram Bot Token configured.")
-
-        val filterRaw = chatIdFilterOverride ?: prefs.telegramChatIdFilter
-        val allowAttachments = allowAttachmentsOverride ?: prefs.analyzeAttachments
-        val wifiOnly = wifiOnlyOverride ?: prefs.wifiOnlySync
-        val unmetered = isUnmeteredNetwork(context)
-        val canDownloadFiles = shouldDownloadAttachmentsOnNetwork(allowAttachments, wifiOnly, unmetered)
-        val db = AppDatabase.getInstance(context)
-        val metaDao = db.telegramMetaDao()
-        val offset = metaDao.getLastOffset()
-
-        val response = TelegramClient.getUpdates(
-            token = token,
-            offset = offset?.let { it + 1L },
-            limit = 25,
-            timeout = 0
-        )
-        if (!response.ok) {
-            return@withContext AgentSyncReport(lastError = response.description ?: "getUpdates failed")
+        if (skipIfBusy && !syncMutex.tryLock()) {
+            return@withContext AgentSyncReport(agentTrace = "Sync already active")
         }
+        if (!skipIfBusy) {
+            syncMutex.lock()
+        }
+        try {
+            val prefs = PreferencesRepository(context).preferencesFlow.first()
+            val token = tokenOverride?.takeIf { it.isNotBlank() } ?: prefs.telegramBotToken
+            if (token.isBlank()) return@withContext AgentSyncReport(lastError = "No Telegram Bot Token configured.")
 
-        val updates = response.result.orEmpty()
-        val allowedChats = filterRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        var maxOffset = offset ?: 0L
-        var scanned = 0
-        var attachmentsCount = 0
-        var skippedFilesOnMobile = 0
-        var created = 0
-        var lastError: String? = null
+            val filterRaw = chatIdFilterOverride ?: prefs.telegramChatIdFilter
+            val allowAttachments = allowAttachmentsOverride ?: prefs.analyzeAttachments
+            val wifiOnly = wifiOnlyOverride ?: prefs.wifiOnlySync
+            val unmetered = isUnmeteredNetwork(context)
+            val canDownloadFiles = shouldDownloadAttachmentsOnNetwork(allowAttachments, wifiOnly, unmetered)
+            val db = AppDatabase.getInstance(context)
+            val metaDao = db.telegramMetaDao()
+            val offset = metaDao.getLastOffset()
 
-        for (upd in updates) {
-            if (upd.updateId > maxOffset) maxOffset = upd.updateId
-            val msg = upd.effectiveMessage() ?: continue
-            scanned++
-
-            val chatIdStr = msg.chat?.id?.toString().orEmpty()
-            val chatTitle = msg.chat?.title ?: msg.chat?.username?.let { "@$it" }
-                ?: msg.chat?.firstName ?: "Telegram Chat"
-
-            if (allowedChats.isNotEmpty() && allowedChats.none {
-                    chatIdStr.equals(it, ignoreCase = true) ||
-                        msg.chat?.username.equals(it.removePrefix("@"), ignoreCase = true)
-                }
-            ) continue
-
-            val text = (msg.text ?: msg.caption).orEmpty().trim()
-            val hasSupportedMedia = (msg.document != null && isSupportedAttachment(msg.document.fileName, msg.document.mimeType)) ||
-                msg.bestPhotoUnder() != null
-            val attachment: AttachmentPayload? = if (canDownloadFiles) {
-                downloadAttachmentIfSupported(token, msg)
-            } else {
-                if (allowAttachments && wifiOnly && !unmetered && hasSupportedMedia) {
-                    skippedFilesOnMobile++
-                }
-                null
-            }
-            if (attachment != null) attachmentsCount++
-
-            if (attachment == null && text.isBlank()) continue
-            if (attachment == null && !SignalParser.looksLikeTradingSignal(text)) continue
-
-            val (added, err) = analyzeAndPersist(
-                context = context,
-                rawText = text,
-                sourceChat = chatTitle,
-                telegramUpdateId = upd.updateId,
-                attachment = attachment,
-                prefs = prefs,
-                defaultMarket = defaultMarket,
-                aiRepo = aiRepo,
-                useAi = useAi,
-                stocksOverride = stocksOverride
+            val response = TelegramClient.getUpdates(
+                token = token,
+                offset = offset?.let { it + 1L },
+                limit = 25,
+                timeout = 0
             )
-            created += added
-            if (!err.isNullOrBlank()) lastError = err
-        }
+            if (!response.ok) {
+                return@withContext AgentSyncReport(lastError = response.description ?: "getUpdates failed")
+            }
 
-        if (updates.isNotEmpty()) {
-            metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
-        }
+            val updates = response.result.orEmpty()
+            val allowedChats = filterRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            var maxOffset = offset ?: 0L
+            var scanned = 0
+            var attachmentsCount = 0
+            var skippedFilesOnMobile = 0
+            var created = 0
+            var lastError: String? = null
+
+            for (upd in updates) {
+                if (upd.updateId > maxOffset) maxOffset = upd.updateId
+                val msg = upd.effectiveMessage()
+                if (msg == null) {
+                    metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
+                    continue
+                }
+                scanned++
+
+                val chatIdStr = msg.chat?.id?.toString().orEmpty()
+                val chatTitle = msg.chat?.title ?: msg.chat?.username?.let { "@$it" }
+                    ?: msg.chat?.firstName ?: "Telegram Chat"
+
+                if (allowedChats.isNotEmpty() && allowedChats.none {
+                        chatIdStr.equals(it, ignoreCase = true) ||
+                            msg.chat?.username.equals(it.removePrefix("@"), ignoreCase = true)
+                    }
+                ) {
+                    metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
+                    continue
+                }
+
+                val text = (msg.text ?: msg.caption).orEmpty().trim()
+                val hasSupportedMedia = (msg.document != null && isSupportedAttachment(msg.document.fileName, msg.document.mimeType)) ||
+                    msg.bestPhotoUnder() != null
+                val attachment: AttachmentPayload? = if (canDownloadFiles) {
+                    downloadAttachmentIfSupported(token, msg)
+                } else {
+                    if (allowAttachments && wifiOnly && !unmetered && hasSupportedMedia) {
+                        skippedFilesOnMobile++
+                    }
+                    null
+                }
+                if (attachment != null) attachmentsCount++
+
+                if (attachment != null || (text.isNotBlank() && SignalParser.looksLikeTradingSignal(text))) {
+                    val (added, err) = analyzeAndPersist(
+                        context = context,
+                        rawText = text,
+                        sourceChat = chatTitle,
+                        telegramUpdateId = upd.updateId,
+                        attachment = attachment,
+                        prefs = prefs,
+                        defaultMarket = defaultMarket,
+                        aiRepo = aiRepo,
+                        useAi = useAi,
+                        stocksOverride = stocksOverride
+                    )
+                    created += added
+                    if (!err.isNullOrBlank()) lastError = err
+                }
+                // Checkpoint offset after EVERY update so a mid-batch kill cannot duplicate earlier signals.
+                metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
+            }
 
         if (prefs.autoGenerateSignals) {
             val suppliedLive = stocksOverride?.filter { it.market == defaultMarket && it.isLiveData }.orEmpty()
@@ -648,13 +735,16 @@ object MultiAgentSignalDesk {
             "Scanned $scanned msgs • $attachmentsCount files • $created signals"
         }
 
-        AgentSyncReport(
-            messagesScanned = scanned,
-            attachmentsAnalyzed = attachmentsCount,
-            signalsCreated = created,
-            lastError = lastError,
-            agentTrace = traceNote
-        )
+            AgentSyncReport(
+                messagesScanned = scanned,
+                attachmentsAnalyzed = attachmentsCount,
+                signalsCreated = created,
+                lastError = lastError,
+                agentTrace = traceNote
+            )
+        } finally {
+            syncMutex.unlock()
+        }
     }
 
     private suspend fun downloadAttachmentIfSupported(token: String, msg: TgMessage): AttachmentPayload? {

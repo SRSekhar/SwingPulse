@@ -483,10 +483,11 @@ object LiveSignalGrader {
             )
         }
 
-        // Still open inside holding window — verify latest bar isn't stale
-        val staleDays = (nowMillis - sorted.last().timestampMillis) / MILLIS_PER_DAY
+        // Still open inside holding window — record daily EOD mark-to-market progress
+        val latestBar = sorted.last()
+        val lastDate = dateFmt.format(Date(latestBar.timestampMillis))
+        val staleDays = (nowMillis - latestBar.timestampMillis) / MILLIS_PER_DAY
         return if (staleDays > MAX_BAR_GAP_DAYS) {
-            val lastDate = dateFmt.format(Date(sorted.last().timestampMillis))
             signal.copy(
                 outcome = SignalOutcome.DATA_GAP.name,
                 reasonCode = SignalReasonCode.DATA_GAP.name,
@@ -495,9 +496,16 @@ object LiveSignalGrader {
                 gradeNote = "Quote feed stale for ${staleDays}d (last bar $lastDate)."
             )
         } else {
+            val latestClose = latestBar.close
+            val unrealizedR = if (isShort) {
+                (signal.entryPrice - latestClose) / initialRisk
+            } else {
+                (latestClose - signal.entryPrice) / initialRisk
+            }
             signal.copy(
                 daysHeld = barsElapsed,
-                gradeNote = "Open • $barsElapsed/${signal.maxHoldDays} trading days elapsed."
+                gradedAtMillis = nowMillis,
+                gradeNote = "Open • $barsElapsed/${signal.maxHoldDays}d • EOD ${"%.2f".format(latestClose)} (${"%+.2f".format(unrealizedR)}R) • as of $lastDate"
             )
         }
     }

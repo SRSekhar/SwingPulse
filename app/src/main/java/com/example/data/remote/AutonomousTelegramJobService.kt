@@ -44,7 +44,8 @@ class AutonomousTelegramJobService : JobService() {
                 ensureAppCheckProviderInstalled(applicationContext)
                 val report = MultiAgentSignalDesk.syncTelegramAndRunAgents(
                     context = applicationContext,
-                    useAi = true
+                    useAi = true,
+                    skipIfBusy = true
                 )
                 val gradeReport = LiveSignalGrader.gradePendingSignals(applicationContext)
                 val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())

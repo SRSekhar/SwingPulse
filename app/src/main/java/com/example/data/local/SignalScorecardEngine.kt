@@ -61,6 +61,12 @@ object SignalScorecardEngine {
         val gateStatus: OrderPlacementGate.GateStatus
     )
 
+    private val openUnrealizedRRegex = Regex("""\(([+-]?\d+(?:\.\d+)?)R\)""")
+
+    /** Extracts daily mark-to-market unrealized R from an open signal's gradeNote (e.g. "(+0.45R)"). */
+    fun parseOpenUnrealizedR(gradeNote: String): Double? =
+        openUnrealizedRRegex.find(gradeNote)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+
     data class ScorecardSummary(
         val overall: StrategyScorecard,
         val byStrategy: List<StrategyScorecard>,
@@ -68,7 +74,10 @@ object SignalScorecardEngine {
         val edgeDecayAlerts: List<EdgeDecayAlert>,
         val progressingStrategyCount: Int,
         val stalledOnFyersStrategyCount: Int,
-        val stalledOnFyersStrategyNames: List<String>
+        val stalledOnFyersStrategyNames: List<String>,
+        val openMtmCount: Int = 0,
+        val avgOpenUnrealizedR: Double? = null,
+        val updatedTodayCount: Int = 0
     )
 
     fun compute(
@@ -107,6 +116,14 @@ object SignalScorecardEngine {
         val stalledStrategies = strategyCards.filter { it.isStalledOnFyersOptionData }
         val progressingCount = strategyCards.size - stalledStrategies.size
 
+        val openMtmValues = signals
+            .filter { it.isPending }
+            .mapNotNull { parseOpenUnrealizedR(it.gradeNote) }
+        val updatedToday = signals.count { sig ->
+            val gAt = sig.gradedAtMillis ?: 0L
+            gAt > 0L && SignalDeduper.isSignalFromToday(gAt, nowMillis)
+        }
+
         return ScorecardSummary(
             overall = overall,
             byStrategy = strategyCards,
@@ -114,7 +131,10 @@ object SignalScorecardEngine {
             edgeDecayAlerts = strategyCards.mapNotNull { it.edgeDecayAlert },
             progressingStrategyCount = progressingCount,
             stalledOnFyersStrategyCount = stalledStrategies.size,
-            stalledOnFyersStrategyNames = stalledStrategies.map { it.strategy }
+            stalledOnFyersStrategyNames = stalledStrategies.map { it.strategy },
+            openMtmCount = openMtmValues.size,
+            avgOpenUnrealizedR = openMtmValues.takeIf { it.isNotEmpty() }?.average(),
+            updatedTodayCount = updatedToday
         )
     }
 

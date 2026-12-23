@@ -177,4 +177,63 @@ class MultiAgentDeskTest {
         assertTrue(text.contains("High valuation"))
         assertTrue(text.contains("LTP: ₹3235.00"))
     }
+
+    @Test
+    fun transientVsFatalTelegramErrorsAreClassifiedProperly() {
+        assertTrue(MultiAgentSignalDesk.isTransientTelegramError(java.net.UnknownHostException("api.telegram.org")))
+        assertTrue(MultiAgentSignalDesk.isTransientTelegramError(java.net.SocketTimeoutException("timeout")))
+        assertTrue(MultiAgentSignalDesk.isTransientTelegramErrorMessage("Conflict: terminated by other getUpdates request"))
+        assertTrue(MultiAgentSignalDesk.isTransientTelegramErrorMessage("Rate limited by Telegram (HTTP 429)"))
+        assertFalse(MultiAgentSignalDesk.isFatalTelegramErrorMessage("Conflict: terminated by other getUpdates request"))
+        assertFalse(MultiAgentSignalDesk.isFatalTelegramErrorMessage("Timed out reaching api.telegram.org"))
+
+        assertTrue(MultiAgentSignalDesk.isFatalTelegramErrorMessage("Invalid or revoked Bot Token (HTTP 401)"))
+        assertTrue(MultiAgentSignalDesk.isFatalTelegramErrorMessage("Bot Token not found (HTTP 404)"))
+        assertTrue(MultiAgentSignalDesk.isFatalTelegramErrorMessage("Conflict (HTTP 409): a webhook is active on this bot."))
+    }
+
+    @Test
+    fun signalDeduperFindsDuplicatesAndKeepsBestCopy() {
+        val now = System.currentTimeMillis()
+        val base = TelegramSignalEntity(
+            id = 1L,
+            telegramUpdateId = 500L,
+            sourceChat = "Swing Channel",
+            rawMessage = "BUY HAL 4500 SL 4300 TP 5000",
+            receivedAtMillis = now - 60_000L,
+            symbol = "HAL",
+            direction = "LONG",
+            entryPrice = 4500.0,
+            stopLoss = 4300.0,
+            target1 = 5000.0,
+            target2 = 5200.0,
+            timeframe = "SWING",
+            riskRewardRatio = 2.5,
+            recommendedQty = 5,
+            estimatedRiskAmount = 1000.0,
+            riskPctOfCapital = 1.0,
+            verdict = "PASS",
+            auditScore = 80,
+            redFlags = "",
+            auditSummary = "ok",
+            marketAlignment = "",
+            isAiAudited = false,
+            isRead = false
+        )
+        val dupRead = base.copy(id = 2L, isRead = true, auditScore = 84)
+        val distinct = base.copy(id = 3L, telegramUpdateId = 501L, symbol = "TRENT", entryPrice = 3235.0, stopLoss = 3050.0)
+        val appGen1 = base.copy(id = 4L, telegramUpdateId = 0L, sourceChat = "SwingPulse Desk • LIVE", symbol = "DIXON", entryPrice = 15000.0, stopLoss = 14400.0)
+        val appGen2 = appGen1.copy(id = 5L, receivedAtMillis = now)
+
+        val toDelete = com.example.data.local.SignalDeduper.findDuplicateIds(
+            listOf(base, dupRead, distinct, appGen1, appGen2)
+        )
+        assertTrue(toDelete.contains(1L)) // keeps id 2 (read & higher score)
+        assertTrue(!toDelete.contains(2L))
+        assertTrue(!toDelete.contains(3L))
+        assertTrue(toDelete.contains(5L)) // keeps earliest app-gen id 4
+        assertTrue(!toDelete.contains(4L))
+        assertTrue(com.example.data.local.SignalDeduper.isSignalFromToday(now, now))
+        assertTrue(!com.example.data.local.SignalDeduper.isSignalFromToday(now - 2L * 86_400_000L, now))
+    }
 }

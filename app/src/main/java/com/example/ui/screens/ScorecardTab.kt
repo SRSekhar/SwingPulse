@@ -248,6 +248,56 @@ fun ScorecardTab(
             }
         }
 
+        // Daily EOD Quality Check (updates every day without waiting 6 months)
+        item {
+            val avgOpenR = scorecard.avgOpenUnrealizedR
+            GlassCard(
+                borderColor = EmeraldPrimary.copy(alpha = 0.35f),
+                modifier = Modifier.testTag("daily_eod_quality_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Daily EOD Quality Check",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Updates automatically every day after close — the 6-month lock only gates live broker auto-orders.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = "UPDATED TODAY",
+                        value = "${scorecard.updatedTodayCount}",
+                        valueColor = CyanSecondary,
+                        subtext = "Closed + open MTM",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "OPEN MTM AVG R",
+                        value = if (avgOpenR != null) "${"%+.2f".format(avgOpenR)}R" else "—",
+                        valueColor = when {
+                            avgOpenR == null -> TextMuted
+                            avgOpenR >= 0.0 -> EmeraldBright
+                            else -> CrimsonRisk
+                        },
+                        subtext = "${scorecard.openMtmCount} open w/ EOD bar",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         // Per-Strategy Scorecards
         if (scorecard.byStrategy.isNotEmpty()) {
             item {

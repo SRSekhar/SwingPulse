@@ -9,6 +9,7 @@ import com.example.data.local.FnoBias
 import com.example.data.local.FnoCatalog
 import com.example.data.local.FnoSnapshot
 import com.example.data.local.FnoStrategy
+import com.example.data.local.SignalDeduper
 import com.example.data.local.TradeCostMode
 import com.example.data.local.TradeCostsAndEvents
 import com.example.data.model.AuditVerdict
@@ -18,6 +19,8 @@ import com.example.data.model.TelegramSignalEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.TimeZone
@@ -60,6 +63,7 @@ data class GeneratedFnoCandidate(
 )
 
 object FnoSignalGenerator {
+    private val fnoGenMutex = Mutex()
 
     /** True only during standard cash/F&O exchange session hours (Mon–Fri, excluding exchange holidays). */
     fun isMarketSessionOpen(market: MarketUniverse, nowMillis: Long = System.currentTimeMillis()): Boolean {
@@ -332,42 +336,47 @@ object FnoSignalGenerator {
         useAiNote: Boolean = false,
         provider: MarketDataProvider = YahooSnapshotProvider()
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        val db = AppDatabase.getInstance(context)
-        val signalDao = db.signalDao()
-        val existing = signalDao.observeAllSignals().first()
-        val cutoff = System.currentTimeMillis() - FNO_DEDUPE_WINDOW_MS
+        fnoGenMutex.withLock {
+            val db = AppDatabase.getInstance(context)
+            val signalDao = db.signalDao()
+            val nowMs = System.currentTimeMillis()
+            val existing = signalDao.getAllSignalsSnapshot()
+            val cutoff = nowMs - FNO_DEDUPE_WINDOW_MS
 
-        val recentFnoContracts = existing
-            .filter { it.sourceChat.startsWith(FNO_SIGNAL_PREFIX) && it.receivedAtMillis >= cutoff }
-            .map { it.symbol.uppercase() }
-            .toSet()
+            val recentFnoContracts = existing
+                .filter {
+                    it.sourceChat.startsWith(FNO_SIGNAL_PREFIX) &&
+                        (it.receivedAtMillis >= cutoff || SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMs))
+                }
+                .map { it.symbol.uppercase() }
+                .toMutableSet()
 
-        val trackedSymbols = FnoCatalog.trackedSymbolsFor(market)
-        val liveSnapshots = mutableListOf<FnoSnapshot>()
-        val errors = mutableListOf<String>()
-        for (sym in trackedSymbols) {
-            when (val res = provider.fetchOptionChain(sym, market)) {
-                is OptionChainResult.Success -> liveSnapshots.add(res.snapshot)
-                is OptionChainResult.Error -> errors.add("$sym: ${res.message}")
+            val trackedSymbols = FnoCatalog.trackedSymbolsFor(market)
+            val liveSnapshots = mutableListOf<FnoSnapshot>()
+            val errors = mutableListOf<String>()
+            for (sym in trackedSymbols) {
+                when (val res = provider.fetchOptionChain(sym, market)) {
+                    is OptionChainResult.Success -> liveSnapshots.add(res.snapshot)
+                    is OptionChainResult.Error -> errors.add("$sym: ${res.message}")
+                }
             }
-        }
 
-        if (liveSnapshots.isEmpty()) {
-            val detail = errors.firstOrNull() ?: "No live option chain available for ${market.label}."
-            return@withContext 0 to "Live F&O option chain unavailable ($detail). No static fallback signals were generated."
-        }
+            if (liveSnapshots.isEmpty()) {
+                val detail = errors.firstOrNull() ?: "No live option chain available for ${market.label}."
+                return@withLock 0 to "Live F&O option chain unavailable ($detail). No static fallback signals were generated."
+            }
 
-        val candidates = buildFnoCandidates(
-            snapshots = liveSnapshots,
-            market = market,
-            riskProfile = prefs.riskProfile,
-            maxCount = maxCount + recentFnoContracts.size
-        ).filterNot { it.contractSymbol.uppercase() in recentFnoContracts }
-            .take(maxCount)
+            val candidates = buildFnoCandidates(
+                snapshots = liveSnapshots,
+                market = market,
+                riskProfile = prefs.riskProfile,
+                maxCount = maxCount + recentFnoContracts.size
+            ).filterNot { it.contractSymbol.uppercase() in recentFnoContracts }
+                .take(maxCount)
 
-        if (candidates.isEmpty()) {
-            return@withContext 0 to "Today's live F&O setups are already active in your feed."
-        }
+            if (candidates.isEmpty()) {
+                return@withLock 0 to "Today's live F&O setups are already active in your feed."
+            }
 
         var saved = 0
         for (c in candidates) {
@@ -406,6 +415,7 @@ object FnoSignalGenerator {
 
             try {
                 val insertedId = signalDao.insertSignal(entity)
+                recentFnoContracts.add(c.contractSymbol.uppercase())
                 LiveSignalGrader.recordFnoSignal(
                     context = context,
                     candidate = c,
@@ -432,6 +442,7 @@ object FnoSignalGenerator {
             "Generated F&O plans from EOD snapshot — confirm live premiums during market hours."
         } else null
         saved to sessionNote
+        }
     }
 
     private fun formatStrike(value: Double): String {

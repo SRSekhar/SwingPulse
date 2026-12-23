@@ -434,7 +434,7 @@ class SwingPulseUiTest {
                 redFlags = "",
                 isAiAudited = true,
                 isRead = false,
-                receivedAtMillis = 1_735_689_600_000L
+                receivedAtMillis = System.currentTimeMillis() - 60_000L
             ),
             com.example.data.model.TelegramSignalEntity(
                 id = 11L,
@@ -458,7 +458,7 @@ class SwingPulseUiTest {
                 redFlags = "Missing stop loss",
                 isAiAudited = false,
                 isRead = true,
-                receivedAtMillis = 1_735_689_600_000L
+                receivedAtMillis = System.currentTimeMillis() - 120_000L
             )
         )
         composeRule.setContent {
@@ -508,6 +508,104 @@ class SwingPulseUiTest {
         composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_11"))
         composeRule.onNodeWithTag("signal_card_header_11").assertIsDisplayed()
         composeRule.onNodeWithText("LONG XYZ").assertIsDisplayed()
+    }
+
+    @Test
+    fun `SignalsScreen shows today signals by default and hides past until toggled`() {
+        val now = System.currentTimeMillis()
+        val twoDaysAgo = now - 2L * 86_400_000L
+        val sampleSignals = listOf(
+            com.example.data.model.TelegramSignalEntity(
+                id = 20L,
+                sourceChat = "Today Desk",
+                rawMessage = "BUY HAL",
+                symbol = "HAL",
+                direction = "LONG",
+                entryPrice = 4500.0,
+                stopLoss = 4300.0,
+                target1 = 5000.0,
+                target2 = 5200.0,
+                timeframe = "Swing",
+                riskRewardRatio = 2.5,
+                recommendedQty = 10,
+                estimatedRiskAmount = 2000.0,
+                riskPctOfCapital = 1.0,
+                auditScore = 85,
+                verdict = "PASS",
+                auditSummary = "Fresh today setup.",
+                marketAlignment = "",
+                redFlags = "",
+                isAiAudited = false,
+                isRead = false,
+                receivedAtMillis = now - 30_000L
+            ),
+            com.example.data.model.TelegramSignalEntity(
+                id = 21L,
+                sourceChat = "Old Desk",
+                rawMessage = "BUY BEL",
+                symbol = "BEL",
+                direction = "LONG",
+                entryPrice = 300.0,
+                stopLoss = 285.0,
+                target1 = 340.0,
+                target2 = 360.0,
+                timeframe = "Swing",
+                riskRewardRatio = 2.6,
+                recommendedQty = 30,
+                estimatedRiskAmount = 450.0,
+                riskPctOfCapital = 0.5,
+                auditScore = 80,
+                verdict = "PASS",
+                auditSummary = "Older signal.",
+                marketAlignment = "",
+                redFlags = "",
+                isAiAudited = false,
+                isRead = true,
+                receivedAtMillis = twoDaysAgo
+            )
+        )
+        composeRule.setContent {
+            SwingPulseTheme {
+                SignalsScreen(
+                    preferences = AppPreferences(),
+                    signals = sampleSignals,
+                    telegramStatus = TelegramStatus.Disconnected,
+                    isAuditing = false,
+                    auditError = null,
+                    onSyncNow = {},
+                    onToggleAutoPoll = {},
+                    onSubmitManualSignal = { _, _ -> },
+                    onMarkRead = {},
+                    onMarkAllRead = {},
+                    onDeleteSignal = {},
+                    onLogToJournal = {},
+                    onOpenSettings = {},
+                    onDismissAuditError = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        // Default TODAY view shows HAL and hides BEL
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_20"))
+        composeRule.onNodeWithTag("signal_card_header_20").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_card_header_21").assertDoesNotExist()
+
+        // Switch to PAST view -> BEL appears and HAL hides
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signals_date_past"))
+        composeRule.onNodeWithTag("signals_date_past").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_21"))
+        composeRule.onNodeWithTag("signal_card_header_21").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_card_header_20").assertDoesNotExist()
+
+        // Switch to ALL view -> both visible
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signals_date_all"))
+        composeRule.onNodeWithTag("signals_date_all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_20"))
+        composeRule.onNodeWithTag("signal_card_header_20").assertIsDisplayed()
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_21"))
+        composeRule.onNodeWithTag("signal_card_header_21").assertIsDisplayed()
     }
 
     @Test

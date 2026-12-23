@@ -371,4 +371,33 @@ class LiveSignalTrackingTest {
         assertEquals(1, summary.stalledOnFyersStrategyCount)
         assertEquals(listOf("F&O • Buy Call"), summary.stalledOnFyersStrategyNames)
     }
+
+    @Test
+    fun `updates open PENDING signal with daily EOD mark-to-market unrealized R without closing it`() {
+        val sig = sampleSignal(id = 201L, entry = 100.0, stop = 90.0, tp = 130.0, maxHold = 20)
+        val bars = listOf(
+            DatedCandle(baseDayMs + 1 * dayMs, 100.0, 106.0, 99.0, 105.0, 1000.0),
+            DatedCandle(baseDayMs + 2 * dayMs, 105.0, 109.0, 103.0, 106.0, 1100.0)
+        )
+        val checkTime = baseDayMs + 3 * dayMs
+        val updated = LiveSignalGrader.gradeSignal(sig, bars, nowMillis = checkTime)
+
+        assertEquals(SignalOutcome.PENDING.name, updated.outcome)
+        assertNull(updated.exitPrice)
+        assertNull(updated.rMultiple)
+        assertEquals(2, updated.daysHeld)
+        assertEquals(checkTime, updated.gradedAtMillis)
+        assertTrue(updated.gradeNote.contains("(+0.60R)"))
+        assertTrue(updated.gradeNote.contains("EOD 106.00"))
+
+        val summary = SignalScorecardEngine.compute(
+            signals = listOf(updated),
+            trackingStartedAtMillis = baseDayMs,
+            nowMillis = checkTime
+        )
+        assertEquals(0, summary.overall.gradedCount)
+        assertEquals(1, summary.openMtmCount)
+        assertEquals(0.60, summary.avgOpenUnrealizedR!!, 0.001)
+        assertEquals(1, summary.updatedTodayCount)
+    }
 }
