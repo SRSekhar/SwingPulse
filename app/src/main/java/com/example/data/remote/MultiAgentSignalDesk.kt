@@ -48,6 +48,16 @@ data class AgentSyncReport(
     val agentTrace: String = ""
 )
 
+data class NseAutoScanReport(
+    val stocksCreated: Int = 0,
+    val fnoCreated: Int = 0,
+    val liveRefreshSummary: LiveRefreshSummary? = null,
+    val lastNote: String? = null,
+    val skippedBusy: Boolean = false
+) {
+    val totalCreated: Int get() = stocksCreated + fnoCreated
+}
+
 data class AttachmentPayload(
     val fileName: String,
     val mimeType: String,
@@ -65,6 +75,7 @@ object MultiAgentSignalDesk {
 
     private val textExtensions = setOf("txt", "csv", "md", "tsv", "log", "json")
     private val syncMutex = Mutex()
+    private val nseGenMutex = Mutex()
 
     /** True for temporary network/doze/overlap failures where Telegram should stay Connected and retry. */
     fun isTransientTelegramError(error: Throwable): Boolean {
@@ -591,7 +602,8 @@ object MultiAgentSignalDesk {
         aiRepo: AiRepository = AiRepository(),
         useAi: Boolean = true,
         stocksOverride: List<com.example.data.model.StockItem>? = null,
-        skipIfBusy: Boolean = false
+        skipIfBusy: Boolean = false,
+        runNseGenerators: Boolean = false
     ): AgentSyncReport = withContext(Dispatchers.IO) {
         if (skipIfBusy && !syncMutex.tryLock()) {
             return@withContext AgentSyncReport(agentTrace = "Sync already active")
@@ -687,53 +699,32 @@ object MultiAgentSignalDesk {
                 metaDao.saveMeta(TelegramMetaEntity(id = 1, lastUpdateOffset = maxOffset))
             }
 
-        if (prefs.autoGenerateSignals) {
-            val suppliedLive = stocksOverride?.filter { it.market == defaultMarket && it.isLiveData }.orEmpty()
-            val liveStocks = if (suppliedLive.isNotEmpty()) {
-                stocksOverride
-            } else {
-                val baseMarketStocks = MarketCatalog.allStocks.filter { it.market == defaultMarket }
-                runCatching {
-                    NseMcpWithYahooFallbackProvider().refreshMarket(
-                        market = defaultMarket,
-                        currentStocks = baseMarketStocks,
-                        fallbackIndices = MarketCatalog.breadthSnapshot(defaultMarket).indices
-                    ).updatedStocks
-                }.getOrNull()
+            if (runNseGenerators && (prefs.autoGenerateSignals || prefs.autoGenerateFnoSignals)) {
+                val nseReport = runNseAutoGenerators(
+                    context = context,
+                    defaultMarket = defaultMarket,
+                    prefsOverride = prefs,
+                    stocksOverride = stocksOverride,
+                    aiRepo = aiRepo,
+                    useAiEnrichment = false,
+                    highConvictionOnly = true,
+                    skipIfBusy = true
+                )
+                created += nseReport.totalCreated
+                if (!nseReport.lastNote.isNullOrBlank() && lastError.isNullOrBlank()) {
+                    lastError = nseReport.lastNote
+                }
             }
-            val (genCount, genNote) = AppSignalGenerator.generateAndPersistSignals(
-                context = context,
-                market = defaultMarket,
-                prefs = prefs,
-                maxCount = 3,
-                aiRepo = aiRepo,
-                useAiEnrichment = useAi,
-                stocksOverride = liveStocks
-            )
-            created += genCount
-            if (!genNote.isNullOrBlank() && lastError.isNullOrBlank()) lastError = genNote
-        }
 
-        if (prefs.autoGenerateFnoSignals) {
-            val (fnoCount, fnoNote) = FnoSignalGenerator.generateAndPersistFnoSignals(
-                context = context,
-                market = defaultMarket,
-                prefs = prefs,
-                maxCount = 3
-            )
-            created += fnoCount
-            if (!fnoNote.isNullOrBlank() && lastError.isNullOrBlank()) lastError = fnoNote
-        }
+            if (created > 0 && prefs.signalRetentionCap > 0) {
+                db.signalDao().pruneOldReadSignals(prefs.signalRetentionCap)
+            }
 
-        if (created > 0 && prefs.signalRetentionCap > 0) {
-            db.signalDao().pruneOldReadSignals(prefs.signalRetentionCap)
-        }
-
-        val traceNote = if (skippedFilesOnMobile > 0) {
-            "Scanned $scanned msgs • $attachmentsCount files ($skippedFilesOnMobile skipped: Wi-Fi only) • $created signals"
-        } else {
-            "Scanned $scanned msgs • $attachmentsCount files • $created signals"
-        }
+            val traceNote = if (skippedFilesOnMobile > 0) {
+                "Scanned $scanned msgs • $attachmentsCount files ($skippedFilesOnMobile skipped: Wi-Fi only) • $created signals"
+            } else {
+                "Scanned $scanned msgs • $attachmentsCount files • $created signals"
+            }
 
             AgentSyncReport(
                 messagesScanned = scanned,
@@ -744,6 +735,93 @@ object MultiAgentSignalDesk {
             )
         } finally {
             syncMutex.unlock()
+        }
+    }
+
+    /**
+     * Standalone NSE / US live market & APEX Options auto-scanner.
+     * Completely independent of Telegram — never requires a bot token or Telegram connectivity.
+     */
+    suspend fun runNseAutoGenerators(
+        context: Context,
+        defaultMarket: MarketUniverse = MarketUniverse.NSE,
+        prefsOverride: com.example.data.local.AppPreferences? = null,
+        stocksOverride: List<com.example.data.model.StockItem>? = null,
+        aiRepo: AiRepository? = null,
+        useAiEnrichment: Boolean = false,
+        highConvictionOnly: Boolean = true,
+        skipIfBusy: Boolean = true,
+        provider: MarketDataProvider = NseMcpWithYahooFallbackProvider()
+    ): NseAutoScanReport = withContext(Dispatchers.IO) {
+        if (skipIfBusy && !nseGenMutex.tryLock()) {
+            return@withContext NseAutoScanReport(skippedBusy = true, lastNote = "NSE scan already running")
+        }
+        if (!skipIfBusy) {
+            nseGenMutex.lock()
+        }
+        try {
+            val prefs = prefsOverride ?: PreferencesRepository(context).preferencesFlow.first()
+            if (!prefs.autoGenerateSignals && !prefs.autoGenerateFnoSignals) {
+                return@withContext NseAutoScanReport()
+            }
+
+            var stocksCreated = 0
+            var fnoCreated = 0
+            var refreshSummary: LiveRefreshSummary? = null
+            var lastNote: String? = null
+
+            if (prefs.autoGenerateSignals) {
+                val baseMarketStocks = (stocksOverride ?: MarketCatalog.allStocks).filter { it.market == defaultMarket }
+                val summary = runCatching {
+                    provider.refreshMarket(
+                        market = defaultMarket,
+                        currentStocks = baseMarketStocks,
+                        fallbackIndices = MarketCatalog.breadthSnapshot(defaultMarket).indices
+                    )
+                }.getOrNull()
+                refreshSummary = summary
+                val livePool = summary?.updatedStocks ?: stocksOverride
+                val (genCount, genNote) = AppSignalGenerator.generateAndPersistSignals(
+                    context = context,
+                    market = defaultMarket,
+                    prefs = prefs,
+                    maxCount = 3,
+                    aiRepo = aiRepo,
+                    useAiEnrichment = useAiEnrichment,
+                    stocksOverride = livePool,
+                    highConvictionOnly = highConvictionOnly
+                )
+                stocksCreated = genCount
+                if (!genNote.isNullOrBlank()) lastNote = genNote
+            }
+
+            if (prefs.autoGenerateFnoSignals) {
+                val (fnoCount, fnoNote) = FnoSignalGenerator.generateAndPersistFnoSignals(
+                    context = context,
+                    market = defaultMarket,
+                    prefs = prefs,
+                    maxCount = 3,
+                    provider = provider,
+                    highConvictionOnly = highConvictionOnly
+                )
+                fnoCreated = fnoCount
+                if (!fnoNote.isNullOrBlank() && lastNote.isNullOrBlank()) {
+                    lastNote = fnoNote
+                }
+            }
+
+            if (stocksCreated + fnoCreated > 0 && prefs.signalRetentionCap > 0) {
+                AppDatabase.getInstance(context).signalDao().pruneOldReadSignals(prefs.signalRetentionCap)
+            }
+
+            NseAutoScanReport(
+                stocksCreated = stocksCreated,
+                fnoCreated = fnoCreated,
+                liveRefreshSummary = refreshSummary,
+                lastNote = lastNote
+            )
+        } finally {
+            nseGenMutex.unlock()
         }
     }
 

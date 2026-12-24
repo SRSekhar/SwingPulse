@@ -168,7 +168,11 @@ class SwingPulseUiTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Telegram Signal Auditor").assertIsDisplayed()
+        composeRule.onNodeWithText("NSE Signals Desk").assertIsDisplayed()
+        composeRule.onNodeWithTag("signals_workspace_nse").assertIsDisplayed()
+        composeRule.onNodeWithTag("signals_workspace_telegram").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Telegram Auditor").assertIsDisplayed()
         composeRule.onNodeWithTag("paste_signal_button").assertIsDisplayed()
     }
 
@@ -504,7 +508,14 @@ class SwingPulseUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("signal_card_details_10").assertDoesNotExist()
 
-        // REJECT signal stays visible in ALL view
+        // Telegram signal XYZ is separated from NSE Desk
+        composeRule.onNodeWithTag("signal_card_header_11").assertDoesNotExist()
+
+        // Switch to Telegram workspace -> REJECT signal XYZ is visible and HAL is hidden
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signals_workspace_telegram"))
+        composeRule.onNodeWithTag("signals_workspace_telegram").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("signal_card_header_10").assertDoesNotExist()
         composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_11"))
         composeRule.onNodeWithTag("signal_card_header_11").assertIsDisplayed()
         composeRule.onNodeWithText("LONG XYZ").assertIsDisplayed()
@@ -585,6 +596,10 @@ class SwingPulseUiTest {
             }
         }
         composeRule.waitForIdle()
+        // Switch to Telegram workspace where Today Desk & Old Desk live
+        composeRule.onNodeWithTag("signals_workspace_telegram").performClick()
+        composeRule.waitForIdle()
+
         // Default TODAY view shows HAL and hides BEL
         composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signal_card_header_20"))
         composeRule.onNodeWithTag("signal_card_header_20").assertIsDisplayed()
@@ -635,24 +650,29 @@ class SwingPulseUiTest {
             }
         }
         composeRule.waitForIdle()
-        // Quick actions remain one tap away while drawers are collapsed
-        composeRule.onNodeWithTag("paste_signal_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("configure_bot_button").assertIsDisplayed()
+        // NSE Desk workspace shows Stocks, APEX F&O, File with drawer collapsed
         composeRule.onNodeWithTag("generate_signals_button").assertIsDisplayed()
         composeRule.onNodeWithTag("generate_fno_signals_button").assertIsDisplayed()
         composeRule.onNodeWithTag("analyze_file_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("bot_panel_details").assertDoesNotExist()
         composeRule.onNodeWithTag("agent_desk_details").assertDoesNotExist()
-
-        // Expand bot panel
-        composeRule.onNodeWithTag("bot_panel_header").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("bot_panel_details").assertIsDisplayed()
 
         // Expand 4-Agent Desk panel
         composeRule.onNodeWithTag("agent_desk_header").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("toggle_bg_sync"))
         composeRule.onNodeWithTag("toggle_bg_sync").assertIsDisplayed()
+
+        // Switch to Telegram workspace -> shows Bot panel, Paste & Audit, Bot Setup
+        composeRule.onNodeWithTag("signals_list").performScrollToNode(hasTestTag("signals_workspace_telegram"))
+        composeRule.onNodeWithTag("signals_workspace_telegram").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("paste_signal_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("configure_bot_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("bot_panel_details").assertDoesNotExist()
+
+        // Expand bot panel
+        composeRule.onNodeWithTag("bot_panel_header").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bot_panel_details").assertIsDisplayed()
     }
 }

@@ -42,24 +42,40 @@ class AutonomousTelegramJobService : JobService() {
             try {
                 // On cold background starts MainActivity.onCreate() has not run yet.
                 ensureAppCheckProviderInstalled(applicationContext)
-                val report = MultiAgentSignalDesk.syncTelegramAndRunAgents(
-                    context = applicationContext,
-                    useAi = true,
-                    skipIfBusy = true
-                )
+                val prefs = PreferencesRepository(applicationContext).preferencesFlow.first()
+                val parts = mutableListOf<String>()
+                var tgError: String? = null
+                if (prefs.hasTelegramToken && prefs.autonomousBackgroundSync) {
+                    val report = MultiAgentSignalDesk.syncTelegramAndRunAgents(
+                        context = applicationContext,
+                        useAi = true,
+                        skipIfBusy = true,
+                        runNseGenerators = false
+                    )
+                    tgError = report.lastError
+                    if (!report.lastError.isNullOrBlank() && report.signalsCreated == 0) {
+                        parts.add("TG: ${report.lastError.take(48)}")
+                    } else if (report.signalsCreated > 0) {
+                        parts.add("TG ${report.signalsCreated}")
+                    }
+                }
+                if (prefs.autoGenerateSignals || prefs.autoGenerateFnoSignals) {
+                    val nseReport = MultiAgentSignalDesk.runNseAutoGenerators(
+                        context = applicationContext,
+                        prefsOverride = prefs,
+                        highConvictionOnly = true,
+                        skipIfBusy = true
+                    )
+                    if (!nseReport.skippedBusy) {
+                        parts.add("NSE ${nseReport.stocksCreated}S/${nseReport.fnoCreated}O")
+                    }
+                }
                 val gradeReport = LiveSignalGrader.gradePendingSignals(applicationContext)
                 val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val gradeBit = if (gradeReport.newlyGraded > 0) " • ${gradeReport.newlyGraded} graded" else ""
-                val status = when {
-                    !report.lastError.isNullOrBlank() && report.signalsCreated == 0 ->
-                        "BG $timeStr$gradeBit • ${report.lastError.take(96)}"
-                    !report.lastError.isNullOrBlank() ->
-                        "BG $timeStr • ${report.signalsCreated} sig$gradeBit | ${report.lastError.take(72)}"
-                    else ->
-                        "BG $timeStr • ${report.agentTrace}$gradeBit"
-                }
+                if (gradeReport.newlyGraded > 0) parts.add("${gradeReport.newlyGraded} graded")
+                val status = "BG $timeStr • ${parts.joinToString(" • ").ifEmpty { "OK" }}"
                 PreferencesRepository(applicationContext).setLastAutonomousSyncLabel(status)
-                shouldReschedule = isTransientSyncError(report.lastError)
+                shouldReschedule = isTransientSyncError(tgError)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -92,6 +108,12 @@ class AutonomousTelegramJobService : JobService() {
                 .build()
             val result = scheduler.schedule(info)
             return result == JobScheduler.RESULT_SUCCESS
+        }
+
+        fun shouldSchedule(prefs: com.example.data.local.AppPreferences): Boolean {
+            return (prefs.autonomousBackgroundSync && prefs.hasTelegramToken) ||
+                prefs.autoGenerateSignals ||
+                prefs.autoGenerateFnoSignals
         }
 
         fun scheduleIfNeeded(context: Context, wifiOnly: Boolean = true): Boolean {
@@ -137,7 +159,7 @@ class TelegramJobBootReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val prefs = PreferencesRepository(appContext).preferencesFlow.first()
-                if (prefs.autonomousBackgroundSync && prefs.hasTelegramToken) {
+                if (AutonomousTelegramJobService.shouldSchedule(prefs)) {
                     AutonomousTelegramJobService.schedule(appContext, wifiOnly = prefs.wifiOnlySync)
                 }
             } catch (e: Exception) {

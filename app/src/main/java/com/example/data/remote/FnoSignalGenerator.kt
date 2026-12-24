@@ -2,6 +2,8 @@ package com.example.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.example.data.local.ApexOptionsEngine
+import com.example.data.local.ApexRegime
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppPreferences
 import com.example.data.local.EventRiskLevel
@@ -98,7 +100,8 @@ object FnoSignalGenerator {
         market: MarketUniverse,
         riskProfile: RiskProfile,
         maxCount: Int = 4,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        highConvictionOnly: Boolean = false
     ): List<GeneratedFnoCandidate> {
         val cur = market.currencySymbol
         val sessionOpen = isMarketSessionOpen(market, nowMillis)
@@ -106,16 +109,19 @@ object FnoSignalGenerator {
         return snapshots
             .filter { it.market == market && it.strikes.isNotEmpty() && it.lotSize > 0 }
             .mapNotNull { snap ->
-                val atmIdx = snap.strikes.indexOfFirst { it.isAtm }
+                val sortedStrikes = snap.strikes.sortedBy { it.strike }
+                val atmIdx = sortedStrikes.indexOfFirst { it.isAtm }
                     .takeIf { it >= 0 }
-                    ?: snap.strikes.indices.minByOrNull { abs(snap.strikes[it].strike - snap.spotPrice) }
+                    ?: sortedStrikes.indices.minByOrNull { abs(sortedStrikes[it].strike - snap.spotPrice) }
                     ?: return@mapNotNull null
-                val atm = snap.strikes[atmIdx]
-                val nextHigher = snap.strikes.getOrNull(atmIdx + 1)
+                val atm = sortedStrikes[atmIdx]
+                val nextHigher = sortedStrikes.getOrNull(atmIdx + 1)
+                val nextLower = sortedStrikes.getOrNull(atmIdx - 1)
                 val strikeTxt = formatStrike(atm.strike)
                 val isWeekly = snap.expiryLabel.contains("Weekly", ignoreCase = true)
 
-                val strategy: FnoStrategy
+                val apex = ApexOptionsEngine.analyze(snap)
+                val strategy: FnoStrategy = apex.recommendedStrategy
                 val direction: String
                 val contractSymbol: String
                 val entry: Double
@@ -125,74 +131,87 @@ object FnoSignalGenerator {
                 val capitalPerLot: Double
                 val shortLegNote: String
 
-                when (snap.bias) {
-                    FnoBias.BULLISH -> {
-                        if (isWeekly || snap.ivRank >= 38) {
-                            strategy = FnoStrategy.BULL_CALL_SPREAD
-                            direction = "LONG"
-                            val shortStrike = nextHigher?.strike ?: (atm.strike + max(1.0, snap.spotPrice * 0.015))
-                            val shortLtp = nextHigher?.callLtp ?: (atm.callLtp * 0.45)
-                            val netDebit = max(1.0, atm.callLtp - shortLtp)
-                            val width = max(netDebit * 2.1, shortStrike - atm.strike)
-                            contractSymbol = "${snap.symbol} $strikeTxt/${formatStrike(shortStrike)}C SPD"
-                            entry = netDebit
-                            stop = netDebit * 0.60
-                            val riskPerUnit = entry - stop
-                            tp1 = min(width * 0.85, max(entry + 2.0 * riskPerUnit, entry * 1.80))
-                            tp2 = max(tp1, width * 0.95)
-                            capitalPerLot = netDebit * snap.lotSize
-                            shortLegNote = "Buy $strikeTxt CE @ $cur${"%.1f".format(atm.callLtp)} + Sell ${formatStrike(shortStrike)} CE @ $cur${"%.1f".format(shortLtp)}"
-                        } else {
-                            strategy = FnoStrategy.BUY_CALL
-                            direction = "LONG"
-                            contractSymbol = "${snap.symbol} $strikeTxt CE"
-                            entry = max(1.0, atm.callLtp)
-                            stop = entry * 0.70
-                            tp1 = entry * 1.65
-                            tp2 = entry * 2.10
-                            capitalPerLot = entry * snap.lotSize
-                            shortLegNote = "ATM Call Buy (defined risk = debit paid)"
-                        }
+                when (strategy) {
+                    FnoStrategy.BULL_CALL_SPREAD -> {
+                        direction = "LONG"
+                        val shortStrike = nextHigher?.strike ?: (atm.strike + max(1.0, snap.spotPrice * 0.015))
+                        val shortLtp = nextHigher?.callLtp ?: (atm.callLtp * 0.45)
+                        val netDebit = max(1.0, atm.callLtp - shortLtp)
+                        val width = max(netDebit * 2.1, shortStrike - atm.strike)
+                        contractSymbol = "${snap.symbol} $strikeTxt/${formatStrike(shortStrike)}C SPD"
+                        entry = netDebit
+                        stop = netDebit * 0.62
+                        val riskPerUnit = entry - stop
+                        tp1 = min(width * 0.85, max(entry + 2.0 * riskPerUnit, entry * 1.80))
+                        tp2 = max(tp1, width * 0.95)
+                        capitalPerLot = netDebit * snap.lotSize
+                        shortLegNote = "Buy $strikeTxt CE @ $cur${"%.1f".format(atm.callLtp)} + Sell ${formatStrike(shortStrike)} CE @ $cur${"%.1f".format(shortLtp)}"
                     }
 
-                    FnoBias.BEARISH -> {
-                        strategy = FnoStrategy.BUY_PUT
+                    FnoStrategy.BUY_CALL -> {
+                        direction = "LONG"
+                        contractSymbol = "${snap.symbol} $strikeTxt CE"
+                        entry = max(1.0, atm.callLtp)
+                        stop = entry * 0.72
+                        val emScale = (apex.headroomRatio.coerceIn(1.0, 2.2) / 1.3).coerceIn(0.95, 1.35)
+                        tp1 = entry * (1.60 * emScale)
+                        tp2 = entry * (2.05 * emScale)
+                        capitalPerLot = entry * snap.lotSize
+                        shortLegNote = "APEX Low-IV ATM Call Buy (defined risk = debit paid)"
+                    }
+
+                    FnoStrategy.BEAR_PUT_SPREAD -> {
+                        direction = "LONG" // vertical debit spread: profits as put spread widens
+                        val shortStrike = nextLower?.strike ?: (atm.strike - max(1.0, snap.spotPrice * 0.015))
+                        val shortLtp = nextLower?.putLtp ?: (atm.putLtp * 0.45)
+                        val netDebit = max(1.0, atm.putLtp - shortLtp)
+                        val width = max(netDebit * 2.1, atm.strike - shortStrike)
+                        contractSymbol = "${snap.symbol} $strikeTxt/${formatStrike(shortStrike)}P SPD"
+                        entry = netDebit
+                        stop = netDebit * 0.62
+                        val riskPerUnit = entry - stop
+                        tp1 = min(width * 0.85, max(entry + 2.0 * riskPerUnit, entry * 1.80))
+                        tp2 = max(tp1, width * 0.95)
+                        capitalPerLot = netDebit * snap.lotSize
+                        shortLegNote = "Buy $strikeTxt PE @ $cur${"%.1f".format(atm.putLtp)} + Sell ${formatStrike(shortStrike)} PE @ $cur${"%.1f".format(shortLtp)}"
+                    }
+
+                    FnoStrategy.BUY_PUT -> {
                         direction = "LONG" // buying a put option: profit when put premium rises
                         contractSymbol = "${snap.symbol} $strikeTxt PE"
                         entry = max(1.0, atm.putLtp)
-                        stop = entry * 0.70
-                        tp1 = entry * 1.65
-                        tp2 = entry * 2.10
+                        stop = entry * 0.72
+                        val emScale = (apex.headroomRatio.coerceIn(1.0, 2.2) / 1.3).coerceIn(0.95, 1.35)
+                        tp1 = entry * (1.60 * emScale)
+                        tp2 = entry * (2.05 * emScale)
                         capitalPerLot = entry * snap.lotSize
-                        shortLegNote = "Bearish Put Buy (defined risk = debit paid; profits if ${snap.symbol} falls)"
+                        shortLegNote = "APEX Low-IV ATM Put Buy (defined risk = debit paid; profits if ${snap.symbol} falls)"
                     }
 
-                    FnoBias.NEUTRAL -> {
-                        if (snap.pcr >= 0.92) {
-                            strategy = FnoStrategy.FUTURES_LONG
-                            direction = "LONG"
-                            contractSymbol = "${snap.symbol} FUT LONG"
-                            entry = snap.spotPrice
-                            val tightStop = entry * 0.986
-                            stop = min(entry * 0.992, max(entry * 0.975, (snap.putWall + tightStop) / 2.0))
-                            val riskUnit = entry - stop
-                            tp1 = max(snap.callWall, entry + 2.0 * riskUnit)
-                            tp2 = entry + 3.0 * riskUnit
-                            capitalPerLot = entry * snap.lotSize * 0.18
-                            shortLegNote = "Range-break Long Futures (confirm break above Max Pain $cur${formatStrike(snap.maxPain)})"
-                        } else {
-                            strategy = FnoStrategy.FUTURES_SHORT
-                            direction = "SHORT"
-                            contractSymbol = "${snap.symbol} FUT SHORT"
-                            entry = snap.spotPrice
-                            val tightStop = entry * 1.014
-                            stop = max(entry * 1.008, min(entry * 1.025, (snap.callWall + tightStop) / 2.0))
-                            val riskUnit = stop - entry
-                            tp1 = min(snap.putWall, entry - 2.0 * riskUnit)
-                            tp2 = entry - 3.0 * riskUnit
-                            capitalPerLot = entry * snap.lotSize * 0.18
-                            shortLegNote = "Range-break Short Futures (confirm break below Max Pain $cur${formatStrike(snap.maxPain)})"
-                        }
+                    FnoStrategy.FUTURES_LONG -> {
+                        direction = "LONG"
+                        contractSymbol = "${snap.symbol} FUT LONG"
+                        entry = snap.spotPrice
+                        val tightStop = entry * 0.986
+                        stop = min(entry * 0.992, max(entry * 0.975, (snap.putWall + tightStop) / 2.0))
+                        val riskUnit = entry - stop
+                        tp1 = max(snap.callWall, entry + 2.0 * riskUnit)
+                        tp2 = entry + 3.0 * riskUnit
+                        capitalPerLot = entry * snap.lotSize * 0.18
+                        shortLegNote = "Range-break Long Futures (confirm break above Max Pain $cur${formatStrike(snap.maxPain)})"
+                    }
+
+                    FnoStrategy.FUTURES_SHORT -> {
+                        direction = "SHORT"
+                        contractSymbol = "${snap.symbol} FUT SHORT"
+                        entry = snap.spotPrice
+                        val tightStop = entry * 1.014
+                        stop = max(entry * 1.008, min(entry * 1.025, (snap.callWall + tightStop) / 2.0))
+                        val riskUnit = stop - entry
+                        tp1 = min(snap.putWall, entry - 2.0 * riskUnit)
+                        tp2 = entry - 3.0 * riskUnit
+                        capitalPerLot = entry * snap.lotSize * 0.18
+                        shortLegNote = "Range-break Short Futures (confirm break below Max Pain $cur${formatStrike(snap.maxPain)})"
                     }
                 }
 
@@ -230,7 +249,7 @@ object FnoSignalGenerator {
                     if (!sessionOpen) {
                         add("Market closed (${snap.asOfLabel}): plan levels now, verify live bid-ask, IV & premium after open.")
                     } else {
-                        add("EOD chain snapshot: confirm live option LTP & bid-ask spread before placing order.")
+                        add("Verify live option LTP & bid-ask spread before placing order.")
                     }
                     if (rawLots == 0) {
                         add("1 lot (${snap.lotSize} qty) risks $cur${"%,.0f".format(totalRisk)} (${"%.2f".format(riskPct)}% cap) — exceeds your ${"%.1f".format(riskProfile.maxRiskPctPerTrade)}% rule.")
@@ -241,49 +260,51 @@ object FnoSignalGenerator {
                     if (!strategy.isDefinedRisk) {
                         add("Futures carry uncapped gap risk — strict stop-loss mandatory.")
                     }
-                    if (snap.bias == FnoBias.NEUTRAL) {
-                        add("Range-bound positioning (PCR ${"%.2f".format(snap.pcr)}): wait for live level break confirmation.")
-                    }
-                }
+                    addAll(apex.riskWarnings)
+                }.distinct()
 
-                var score = 56
-                if (snap.bias == FnoBias.BULLISH && snap.pcr >= 1.05) score += 16
-                else if (snap.bias == FnoBias.BEARISH && snap.pcr <= 0.85) score += 16
-                else if (snap.bias == FnoBias.NEUTRAL) score += 4
-                if (strategy.isDefinedRisk) score += 8
-                if (costEst.netRiskReward >= riskProfile.minRewardRiskRatio) score += 8
-                if (rawLots >= 1) score += 8 else score -= 12
+                var score = apex.convictionScore
+                if (costEst.netRiskReward >= riskProfile.minRewardRiskRatio) score += 6
+                if (rawLots == 0) score -= 12
                 if (expiryGuard.level == EventRiskLevel.HIGH) score -= 10
-                if (snap.ivRank in 20..42) score += 4
-                score = score.coerceIn(30, 92)
+                score = score.coerceIn(28, 95)
 
+                val isNakedOptionBuy = strategy == FnoStrategy.BUY_CALL || strategy == FnoStrategy.BUY_PUT
+                val hasNakedHeadroom = !isNakedOptionBuy || apex.headroomRatio >= 1.1
                 val verdict = when {
-                    score >= 74 && rawLots >= 1 && strategy.isDefinedRisk &&
+                    score >= 72 && rawLots >= 1 && strategy.isDefinedRisk &&
+                        apex.isActionable &&
+                        apex.regime != ApexRegime.THETA_PIN &&
+                        hasNakedHeadroom &&
                         expiryGuard.level != EventRiskLevel.HIGH &&
-                        snap.bias != FnoBias.NEUTRAL &&
-                        costEst.netRiskReward >= riskProfile.minRewardRiskRatio * 0.9 -> AuditVerdict.PASS
+                        costEst.netRiskReward >= riskProfile.minRewardRiskRatio -> AuditVerdict.PASS
                     else -> AuditVerdict.CAUTION
+                }
+                if (highConvictionOnly && (verdict != AuditVerdict.PASS || apex.regime == ApexRegime.THETA_PIN || !apex.isActionable)) {
+                    return@mapNotNull null
                 }
 
                 val freshness = if (snap.asOfLabel.contains("LIVE", ignoreCase = true)) "LIVE" else "EOD"
                 val expiryShort = if (isWeekly) "WEEKLY" else "MONTHLY"
                 val timeframeTag = "F&O • $expiryShort"
-                val trace = "A1 Reader(F&O $freshness) -> A2 Analyst(PCR ${"%.2f".format(snap.pcr)} • ${snap.buildupLabel}) -> " +
+                val trace = "A1 Reader(APEX $freshness) -> A2 Analyst(${apex.compactBadge} • ${apex.regime.shortLabel}) -> " +
                     "A3 Risk($lots lot • Net ${"%.2f".format(costEst.netRiskReward)}:1) -> A4 Cmd(${verdict.name})"
-                val alignment = "${market.label} F&O • Spot $cur${formatStrike(snap.spotPrice)} • " +
+                val alignment = "${market.label} NSE APEX • ${apex.compactBadge} • " +
                     "Put Wall ${formatStrike(snap.putWall)} / Call Wall ${formatStrike(snap.callWall)} | $trace"
 
-                val summary = "${strategy.label} (${snap.buildupLabel}, PCR ${"%.2f".format(snap.pcr)}, IVR ${snap.ivRank}%). " +
-                    "Entry $cur${"%.2f".format(entry)}, SL $cur${"%.2f".format(stop)}, " +
-                    "TP1 $cur${"%.2f".format(tp1)} (Net ${"%.2f".format(costEst.netRiskReward)}:1 R:R), " +
-                    "TP2 $cur${"%.2f".format(tp2)}. $lots lot (${qty} qty) • ${if (sessionOpen) "Confirm live LTP" else "Plan for open"}."
+                val summary = "${strategy.label} [${apex.regime.shortLabel}] • ${apex.compactBadge}. " +
+                    "W-PCR ${"%.2f".format(apex.weightedPcr)}, Skew ${"%+.1f".format(apex.ivSkewPct)}pp, " +
+                    "Exp Move ±${"%.1f".format(apex.expectedMovePct)}%. " +
+                    "Entry $cur${"%.2f".format(entry)}, SL $cur${"%.2f".format(stop)}, TP1 $cur${"%.2f".format(tp1)} (Net ${"%.2f".format(costEst.netRiskReward)}:1)."
 
                 val checklist = buildString {
-                    appendLine("[APP-GENERATED F&O • $freshness SNAPSHOT • Educational Research]")
+                    appendLine("[APP-GENERATED APEX OPTIONS • $freshness SNAPSHOT • Educational Research]")
                     appendLine("Contract: $contractSymbol (${snap.expiryLabel})")
                     appendLine("Structure: ${strategy.label} — $shortLegNote")
+                    appendLine("APEX Edge: OPI ${if (apex.opiScore >= 0) "+${apex.opiScore}" else "${apex.opiScore}"}/100 | Conviction ${apex.convictionScore}/100 | Regime: ${apex.regime.shortLabel}")
+                    apex.edgeReasons.forEach { appendLine("  • $it") }
                     appendLine("Underlying: ${snap.symbol} Spot $cur${formatStrike(snap.spotPrice)} | Max Pain ${formatStrike(snap.maxPain)} | Support (Put Wall) ${formatStrike(snap.putWall)} | Resistance (Call Wall) ${formatStrike(snap.callWall)}")
-                    appendLine("Positioning: ${snap.bias.label} | ${snap.buildupLabel} | PCR ${"%.2f".format(snap.pcr)} | IV Rank ${snap.ivRank}% | Basis ${"%.2f".format(snap.futuresBasisPct)}%")
+                    appendLine("Positioning: ${snap.bias.label} | ${snap.buildupLabel} | Raw PCR ${"%.2f".format(snap.pcr)} | IV Rank ${snap.ivRank}% | Basis ${"%.2f".format(snap.futuresBasisPct)}%")
                     appendLine("Levels: Entry $cur${"%.2f".format(entry)} | SL $cur${"%.2f".format(stop)} | TP1 $cur${"%.2f".format(tp1)} | TP2 $cur${"%.2f".format(tp2)}")
                     appendLine("Lot Sizing: $lots lot × ${snap.lotSize} = $qty qty • Est. ${if (strategy.isDefinedRisk) "Debit" else "Margin"} $cur${"%,.0f".format(totalCapital)} • Risk at SL $cur${"%,.0f".format(totalRisk)} (${"%.2f".format(riskPct)}% cap)")
                     appendLine("Charges & Net R:R: Est. F&O Charges $cur${"%.0f".format(costEst.totalCharges)} • Breakeven +${"%.2f".format(costEst.breakevenMovePct)}% • Net R:R ${"%.2f".format(costEst.netRiskReward)}:1")
@@ -334,7 +355,8 @@ object FnoSignalGenerator {
         prefs: AppPreferences,
         maxCount: Int = 4,
         useAiNote: Boolean = false,
-        provider: MarketDataProvider = YahooSnapshotProvider()
+        provider: MarketDataProvider = NseMcpWithYahooFallbackProvider(),
+        highConvictionOnly: Boolean = false
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         fnoGenMutex.withLock {
             val db = AppDatabase.getInstance(context)
@@ -370,12 +392,18 @@ object FnoSignalGenerator {
                 snapshots = liveSnapshots,
                 market = market,
                 riskProfile = prefs.riskProfile,
-                maxCount = maxCount + recentFnoContracts.size
+                maxCount = maxCount + recentFnoContracts.size,
+                highConvictionOnly = highConvictionOnly
             ).filterNot { it.contractSymbol.uppercase() in recentFnoContracts }
                 .take(maxCount)
 
             if (candidates.isEmpty()) {
-                return@withLock 0 to "Today's live F&O setups are already active in your feed."
+                val note = if (highConvictionOnly) {
+                    "No new high-conviction APEX ${market.label} options setups right now."
+                } else {
+                    "Today's live F&O setups are already active in your feed."
+                }
+                return@withLock 0 to note
             }
 
         var saved = 0

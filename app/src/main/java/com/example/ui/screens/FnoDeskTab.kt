@@ -159,7 +159,7 @@ fun FnoDeskTab(
     LaunchedEffect(snap.symbol, strategy) {
         strikeText = "%.0f".format(atmRow.strike)
         premiumText = "%.1f".format(
-            if (strategy == FnoStrategy.BUY_PUT) atmRow.putLtp else atmRow.callLtp
+            if (strategy == FnoStrategy.BUY_PUT || strategy == FnoStrategy.BEAR_PUT_SPREAD) atmRow.putLtp else atmRow.callLtp
         )
         slPctText = if (strategy.isDefinedRisk) "30" else "1.5"
     }
@@ -297,6 +297,49 @@ fun FnoDeskTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile("PUT SUPPORT", Fmt.price(snap.putWall, currency), EmeraldBright, "Max Put OI", Modifier.weight(1f))
                     MetricTile("CALL RESIST.", Fmt.price(snap.callWall, currency), CrimsonRisk, "IV Rank ${snap.ivRank}%", Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                val apex = remember(snap) { com.example.data.local.ApexOptionsEngine.analyze(snap) }
+                val apexColor = when {
+                    apex.isBullish -> EmeraldBright
+                    apex.isBearish -> CrimsonRisk
+                    else -> CyanSecondary
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceElevated,
+                    border = BorderStroke(1.dp, apexColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth().testTag("fno_apex_card")
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "APEX Options Edge • ${apex.regime.shortLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = apexColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "OPI ${if (apex.opiScore >= 0) "+${apex.opiScore}" else "${apex.opiScore}"} • ${apex.convictionScore}/100",
+                                style = MonoNumberStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = apexColor
+                            )
+                        }
+                        Text(
+                            "W-PCR ${"%.2f".format(apex.weightedPcr)} • Skew ${"%+.1f".format(apex.ivSkewPct)}pp • Exp Move ±${"%.1f".format(apex.expectedMovePct)}% • EME ${"%.2f".format(apex.headroomRatio)}x",
+                            style = MonoNumberStyle.copy(fontSize = 10.sp),
+                            color = TextSecondary
+                        )
+                        Text(
+                            "Best structure: ${apex.recommendedStrategy.label}${if (apex.isActionable) " (Actionable)" else " (Wait for breakout)"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 val expiryWarn = remember(snap) {

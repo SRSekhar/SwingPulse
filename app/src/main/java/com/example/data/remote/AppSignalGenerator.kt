@@ -66,7 +66,8 @@ object AppSignalGenerator {
         market: MarketUniverse,
         riskProfile: RiskProfile,
         maxCount: Int = 5,
-        breadthOverride: com.example.data.model.MarketBreadthSnapshot? = null
+        breadthOverride: com.example.data.model.MarketBreadthSnapshot? = null,
+        highConvictionOnly: Boolean = false
     ): List<GeneratedSignalCandidate> {
         val breadth = breadthOverride ?: MarketCatalog.breadthSnapshot(market)
         val regimeScale = when (breadth.regime) {
@@ -87,20 +88,26 @@ object AppSignalGenerator {
                 val entry = if (stock.pivotPrice > 0.0) stock.pivotPrice else stock.price
                 val stop = stock.stopLossSuggestion
                 if (entry <= 0.0 || stop <= 0.0 || stop >= entry) return@mapNotNull null
-                // Guard against stale/mismatched pivot levels far from current price (e.g. unrefreshed catalog).
-                if (stock.price > 0.0 && abs(entry - stock.price) / stock.price > 0.18) return@mapNotNull null
 
                 val riskPerShare = entry - stop
                 val stopDistPct = (riskPerShare / entry) * 100.0
-                if (stopDistPct <= 0.4 || stopDistPct > 14.0) return@mapNotNull null
+                if (stopDistPct <= 0.4 || stopDistPct > 12.0) return@mapNotNull null
 
                 val tp1 = maxOf(stock.targetSuggestion, entry + 2.0 * riskPerShare)
                 val tp2 = entry + 3.0 * riskPerShare
                 val grossRr = (tp1 - entry) / riskPerShare
-                if (grossRr < riskProfile.minRewardRiskRatio * 0.85) return@mapNotNull null
+                if (grossRr < riskProfile.minRewardRiskRatio * 0.9) return@mapNotNull null
+
+                // Strict live-price drift & chase guards: skip broken setups, missed TP1, or chased breakouts.
+                val extensionPct = if (stock.price > 0.0) ((stock.price - entry) / entry) * 100.0 else 0.0
+                if (stock.price > 0.0) {
+                    if (stock.price <= stop || stock.price >= tp1) return@mapNotNull null
+                    if (extensionPct > 6.0 || extensionPct < -10.0) return@mapNotNull null
+                }
 
                 val dual = ProTradeDesk.evaluateDualScores(stock, breadth, riskProfile)
-                if (dual.tradeScore < 58) return@mapNotNull null
+                val minScore = if (highConvictionOnly) 74 else 58
+                if (dual.tradeScore < minScore) return@mapNotNull null
 
                 val maxRiskBudget = riskProfile.accountCapital * (riskProfile.maxRiskPctPerTrade / 100.0) * regimeScale
                 val rawQty = floor(maxRiskBudget / riskPerShare).toInt()
@@ -119,12 +126,24 @@ object AppSignalGenerator {
                     mode = costMode
                 )
                 val eventGuard = TradeCostsAndEvents.eventRiskForStock(stock)
+                val isExtended = extensionPct > 3.5
+                val isLightVolume = stock.volumeRatio in 0.01..0.89
+                val isRsiHealthy = stock.rsi14 <= 0.0 || stock.rsi14 in 40.0..76.0
 
                 val flags = buildList {
                     if (breadth.regime == MarketRegime.RISK_OFF) {
                         add("Counter-regime LONG during Risk-Off breadth (reduced sizing).")
                     } else if (breadth.regime == MarketRegime.CAUTION) {
                         add("Choppy regime: consider half size (${dual.tradeAction.badge}).")
+                    }
+                    if (isExtended) {
+                        add("Extended +${"%.1f".format(extensionPct)}% above pivot — avoid chasing green candle.")
+                    }
+                    if (isLightVolume) {
+                        add("Light volume (${"%.1f".format(stock.volumeRatio)}x avg) — wait for volume expansion.")
+                    }
+                    if (!isRsiHealthy) {
+                        add("RSI ${stock.rsi14.toInt()} outside ideal momentum band (40–76).")
                     }
                     if (stopDistPct > 8.5) {
                         add("Wider stop (${"%.1f".format(stopDistPct)}%): confirm tight pullback before entry.")
@@ -135,8 +154,8 @@ object AppSignalGenerator {
                     if (stock.distanceFrom52wHighPct < -18.0) {
                         add("${"%.1f".format(abs(stock.distanceFrom52wHighPct))}% below 52W high — overhead supply possible.")
                     }
-                    if (costEst.netRiskReward < riskProfile.minRewardRiskRatio * 0.9) {
-                        add("Net R:R after charges (${"%.2f".format(costEst.netRiskReward)}:1) is tight.")
+                    if (costEst.netRiskReward < riskProfile.minRewardRiskRatio) {
+                        add("Net R:R after charges (${"%.2f".format(costEst.netRiskReward)}:1) below ${"%.1f".format(riskProfile.minRewardRiskRatio)}:1 target.")
                     }
                 }
 
@@ -144,9 +163,13 @@ object AppSignalGenerator {
                     dual.tradeScore >= 74 &&
                         breadth.regime != MarketRegime.RISK_OFF &&
                         eventGuard.level != EventRiskLevel.HIGH &&
-                        grossRr >= riskProfile.minRewardRiskRatio -> AuditVerdict.PASS
+                        !isExtended &&
+                        !isLightVolume &&
+                        isRsiHealthy &&
+                        costEst.netRiskReward >= riskProfile.minRewardRiskRatio -> AuditVerdict.PASS
                     else -> AuditVerdict.CAUTION
                 }
+                if (highConvictionOnly && verdict != AuditVerdict.PASS) return@mapNotNull null
 
                 val freshness = if (stock.isLiveData) "LIVE" else "EOD"
                 val patternText = stock.patterns.take(3).joinToString(", ").ifBlank { "Trend Leader" }
@@ -214,7 +237,8 @@ object AppSignalGenerator {
         maxCount: Int = 5,
         aiRepo: AiRepository? = null,
         useAiEnrichment: Boolean = false,
-        stocksOverride: List<StockItem>? = null
+        stocksOverride: List<StockItem>? = null,
+        highConvictionOnly: Boolean = false
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         genMutex.withLock {
             val db = AppDatabase.getInstance(context)
@@ -243,12 +267,18 @@ object AppSignalGenerator {
                 market = market,
                 riskProfile = prefs.riskProfile,
                 maxCount = maxCount + recentGeneratedSymbols.size,
-                breadthOverride = breadth
+                breadthOverride = breadth,
+                highConvictionOnly = highConvictionOnly
             ).filterNot { it.stock.symbol.uppercase() in recentGeneratedSymbols }
                 .take(maxCount)
 
             if (candidates.isEmpty()) {
-                return@withLock 0 to "No fresh setups (existing generated signals are already active today)."
+                val note = if (highConvictionOnly) {
+                    "No new high-conviction PASS ${market.label} setups right now."
+                } else {
+                    "No fresh setups (existing generated signals are already active today)."
+                }
+                return@withLock 0 to note
             }
 
         var saved = 0

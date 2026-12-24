@@ -14,6 +14,7 @@ enum class FnoStrategy(val label: String, val isDefinedRisk: Boolean, val descri
     BUY_CALL("Buy Call", true, "Bullish momentum with capped loss = premium paid."),
     BUY_PUT("Buy Put", true, "Bearish hedge or breakdown with capped loss."),
     BULL_CALL_SPREAD("Bull Call Spread", true, "Buy ATM call + sell OTM call to cut cost & theta."),
+    BEAR_PUT_SPREAD("Bear Put Spread", true, "Buy ATM put + sell OTM put to cut cost & theta."),
     FUTURES_LONG("Futures Long", false, "Linear 1:1 delta upside/downside — use strict SL."),
     FUTURES_SHORT("Futures Short", false, "Linear short hedge — keep tight stop above resistance.")
 }
@@ -252,6 +253,12 @@ object FnoCatalog {
                 val sl = cost * (stopLossPct.coerceIn(5.0, 100.0) / 100.0)
                 Quint(cost, money(-cost), money(maxProf), strike + netDebit, sl)
             }
+            FnoStrategy.BEAR_PUT_SPREAD -> {
+                val cost = netDebit * qty
+                val maxProf = max(0.0, (spreadWidth - netDebit) * qty)
+                val sl = cost * (stopLossPct.coerceIn(5.0, 100.0) / 100.0)
+                Quint(cost, money(-cost), money(maxProf), strike - netDebit, sl)
+            }
             FnoStrategy.FUTURES_LONG -> {
                 val slAmt = spot * qty * (stopLossPct.coerceIn(0.5, 20.0) / 100.0)
                 Quint(futMarginEst, "Uncapped (SL ${money(-slAmt)})", "Unlimited", spot, slAmt)
@@ -274,6 +281,11 @@ object FnoCatalog {
                     val longCall = max(0.0, px - strike)
                     val shortCall = max(0.0, px - (strike + spreadWidth))
                     (longCall - shortCall) - netDebit
+                }
+                FnoStrategy.BEAR_PUT_SPREAD -> {
+                    val longPut = max(0.0, strike - px)
+                    val shortPut = max(0.0, (strike - spreadWidth) - px)
+                    (longPut - shortPut) - netDebit
                 }
                 FnoStrategy.FUTURES_LONG -> px - spot
                 FnoStrategy.FUTURES_SHORT -> spot - px

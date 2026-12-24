@@ -50,6 +50,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val TAG = "SwingPulseVM"
+private const val NSE_AUTO_SCAN_INTERVAL_MS = 60_000L
 
 sealed interface AiTextState {
     data object Idle : AiTextState
@@ -291,7 +292,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val signalAuditError: StateFlow<String?> = _signalAuditError.asStateFlow()
 
     private var pollingJob: Job? = null
+    private var nseAutoScanJob: Job? = null
     private val isSyncingTelegram = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val isScanningNse = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var isAppInForeground: Boolean = true
+    private var hasRunClosedMarketScanThisSession: Boolean = false
     private var lastAutoGradeMillis: Long = 0L
 
     // Trade Journal
@@ -337,22 +342,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     botUsername = restoredName,
                     lastSyncLabel = firstPrefs.lastAutonomousSyncLabel
                 )
-                if (firstPrefs.autonomousBackgroundSync) {
-                    AutonomousTelegramJobService.scheduleIfNeeded(
-                        context = getApplication(),
-                        wifiOnly = firstPrefs.wifiOnlySync
-                    )
-                }
                 if (firstPrefs.telegramAutoPoll) {
                     startTelegramPolling()
                 }
+            }
+            if (AutonomousTelegramJobService.shouldSchedule(firstPrefs)) {
+                AutonomousTelegramJobService.scheduleIfNeeded(
+                    context = getApplication(),
+                    wifiOnly = firstPrefs.wifiOnlySync
+                )
+            }
+            if (firstPrefs.autoGenerateSignals || firstPrefs.autoGenerateFnoSignals) {
+                startNseAutoScanner()
             }
             cleanupDuplicateSignalsSafely()
             maybeAutoGradePendingSignals()
         }
         viewModelScope.launch {
             preferences.collect { prefs ->
-                if (prefs.hasTelegramToken && prefs.autonomousBackgroundSync) {
+                if (AutonomousTelegramJobService.shouldSchedule(prefs)) {
                     AutonomousTelegramJobService.scheduleIfNeeded(
                         context = getApplication(),
                         wifiOnly = prefs.wifiOnlySync
@@ -362,6 +370,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startTelegramPolling()
                 } else if ((!prefs.hasTelegramToken || !prefs.telegramAutoPoll) && pollingJob?.isActive == true) {
                     stopTelegramPolling()
+                }
+                val wantNseAuto = (prefs.autoGenerateSignals || prefs.autoGenerateFnoSignals) && isAppInForeground
+                if (wantNseAuto && nseAutoScanJob?.isActive != true) {
+                    startNseAutoScanner()
+                } else if (!wantNseAuto && nseAutoScanJob?.isActive == true) {
+                    stopNseAutoScanner()
                 }
             }
         }
@@ -460,24 +474,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded() {
+        isAppInForeground = false
         lastBackgroundMillis = System.currentTimeMillis()
+        stopNseAutoScanner()
     }
 
     fun onAppForegrounded() {
+        isAppInForeground = true
         val prefs = preferences.value
-        if (prefs.hasTelegramToken) {
-            if (prefs.autonomousBackgroundSync) {
-                AutonomousTelegramJobService.scheduleIfNeeded(
-                    context = getApplication(),
-                    wifiOnly = prefs.wifiOnlySync
-                )
+        if (AutonomousTelegramJobService.shouldSchedule(prefs)) {
+            AutonomousTelegramJobService.scheduleIfNeeded(
+                context = getApplication(),
+                wifiOnly = prefs.wifiOnlySync
+            )
+        }
+        if (prefs.hasTelegramToken && prefs.telegramAutoPoll) {
+            if (pollingJob?.isActive != true) {
+                startTelegramPolling()
+            } else {
+                viewModelScope.launch { syncTelegramInternal() }
             }
-            if (prefs.telegramAutoPoll) {
-                if (pollingJob?.isActive != true) {
-                    startTelegramPolling()
-                } else {
-                    viewModelScope.launch { syncTelegramInternal() }
-                }
+        }
+        if (prefs.autoGenerateSignals || prefs.autoGenerateFnoSignals) {
+            if (nseAutoScanJob?.isActive != true) {
+                startNseAutoScanner()
+            } else {
+                viewModelScope.launch { runNseAutoScanOnce(force = false) }
             }
         }
         maybeAutoGradePendingSignals()
@@ -898,9 +920,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefsRepo.setLastAutonomousSyncLabel(if (ok) "Scheduled • $netLabel" else "Schedule failed")
                 postMessage(msg)
             } else {
-                AutonomousTelegramJobService.cancel(app)
-                prefsRepo.setLastAutonomousSyncLabel("Paused")
-                postMessage("Background sync paused.")
+                val keepForNse = preferences.value.autoGenerateSignals || preferences.value.autoGenerateFnoSignals
+                if (!keepForNse) {
+                    AutonomousTelegramJobService.cancel(app)
+                    prefsRepo.setLastAutonomousSyncLabel("Paused")
+                }
+                postMessage(
+                    if (keepForNse) "Telegram BG sync paused (NSE 15m BG still active)."
+                    else "Background sync paused."
+                )
             }
         }
     }
@@ -909,7 +937,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setWifiOnlySync(enabled)
             val app = getApplication<Application>()
-            if (preferences.value.autonomousBackgroundSync) {
+            if (AutonomousTelegramJobService.shouldSchedule(preferences.value)) {
                 AutonomousTelegramJobService.schedule(app, wifiOnly = enabled)
             }
             val label = if (enabled) "Wi-Fi only active (mobile data protected)" else "Mobile data allowed for sync & files"
@@ -928,10 +956,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAutoGenerateSignals(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setAutoGenerateSignals(enabled)
-            postMessage(
-                if (enabled) "Auto-generate complete setups enabled on BG sweep"
-                else "Auto-generate paused (manual button still active)"
-            )
+            val app = getApplication<Application>()
+            if (enabled) {
+                AutonomousTelegramJobService.scheduleIfNeeded(app, wifiOnly = preferences.value.wifiOnlySync)
+                startNseAutoScanner(forceImmediate = true)
+                postMessage("NSE Stock auto-scan ON (every 1m live • 15m BG)")
+            } else {
+                val nextPrefs = preferences.value.copy(autoGenerateSignals = false)
+                if (!AutonomousTelegramJobService.shouldSchedule(nextPrefs)) {
+                    AutonomousTelegramJobService.cancel(app)
+                }
+                postMessage("Auto-generate stocks paused (manual button still active)")
+            }
         }
     }
 
@@ -1012,10 +1048,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAutoGenerateFnoSignals(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setAutoGenerateFnoSignals(enabled)
-            postMessage(
-                if (enabled) "Auto-generate F&O plans enabled on BG sweep"
-                else "Auto-generate F&O paused (manual button still active)"
-            )
+            val app = getApplication<Application>()
+            if (enabled) {
+                AutonomousTelegramJobService.scheduleIfNeeded(app, wifiOnly = preferences.value.wifiOnlySync)
+                startNseAutoScanner(forceImmediate = true)
+                postMessage("APEX F&O auto-scan ON (every 1m live • 15m BG)")
+            } else {
+                val nextPrefs = preferences.value.copy(autoGenerateFnoSignals = false)
+                if (!AutonomousTelegramJobService.shouldSchedule(nextPrefs)) {
+                    AutonomousTelegramJobService.cancel(app)
+                }
+                postMessage("Auto-generate F&O paused (manual button still active)")
+            }
         }
     }
 
@@ -1053,7 +1097,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication(),
                     market = market,
                     prefs = preferences.value,
-                    maxCount = 4
+                    maxCount = 4,
+                    provider = marketDataProvider
                 )
                 if (!note.isNullOrBlank()) _signalAuditError.value = note
                 if (count > 0) {
@@ -1069,6 +1114,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _isAuditingSignal.value = false
             }
+        }
+    }
+
+    private fun startNseAutoScanner(forceImmediate: Boolean = false) {
+        nseAutoScanJob?.cancel()
+        nseAutoScanJob = viewModelScope.launch {
+            var firstRun = true
+            while (isActive) {
+                val prefs = preferences.value
+                if (!prefs.autoGenerateSignals && !prefs.autoGenerateFnoSignals) break
+                if (isAppInForeground) {
+                    runNseAutoScanOnce(force = firstRun && forceImmediate)
+                }
+                firstRun = false
+                delay(NSE_AUTO_SCAN_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopNseAutoScanner() {
+        nseAutoScanJob?.cancel()
+        nseAutoScanJob = null
+    }
+
+    private suspend fun runNseAutoScanOnce(force: Boolean) {
+        val prefs = preferences.value
+        if (!prefs.autoGenerateSignals && !prefs.autoGenerateFnoSignals) return
+        val market = _selectedMarket.value
+        val sessionOpen = com.example.data.remote.FnoSignalGenerator.isMarketSessionOpen(market)
+        if (!sessionOpen && !force && hasRunClosedMarketScanThisSession) return
+        if (!isScanningNse.compareAndSet(false, true)) return
+
+        try {
+            val report = MultiAgentSignalDesk.runNseAutoGenerators(
+                context = getApplication(),
+                defaultMarket = market,
+                prefsOverride = prefs,
+                stocksOverride = _allStocks.value,
+                aiRepo = aiRepo,
+                useAiEnrichment = false,
+                highConvictionOnly = true,
+                skipIfBusy = true,
+                provider = marketDataProvider
+            )
+            if (report.skippedBusy) return
+            report.liveRefreshSummary?.let { summary ->
+                val updatedMap = summary.updatedStocks.associateBy { it.symbol }
+                _allStocks.value = _allStocks.value.map { updatedMap[it.symbol] ?: it }
+                val nextIndices = _liveIndicesByMarket.value.toMutableMap()
+                nextIndices[market] = summary.updatedIndices to summary.updatedAtLabel
+                _liveIndicesByMarket.value = nextIndices
+            }
+            if (!sessionOpen) {
+                hasRunClosedMarketScanThisSession = true
+            } else {
+                hasRunClosedMarketScanThisSession = false
+            }
+            val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            val modeTag = if (sessionOpen) "NSE 1m Live" else "NSE EOD Check"
+            val label = if (report.totalCreated > 0) {
+                "$modeTag $clock • +${report.stocksCreated}S/+${report.fnoCreated}O new"
+            } else {
+                "$modeTag $clock • Active (no new PASS)"
+            }
+            prefsRepo.setLastAutonomousSyncLabel(label)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "NSE auto-scan skipped: ${e.javaClass.simpleName}")
+        } finally {
+            isScanningNse.set(false)
         }
     }
 
@@ -1131,7 +1247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 defaultMarket = _selectedMarket.value,
                 aiRepo = aiRepo,
                 useAi = true,
-                stocksOverride = _allStocks.value
+                stocksOverride = _allStocks.value,
+                runNseGenerators = false
             )
             val err = report.lastError
             val isFatalTelegramErr = MultiAgentSignalDesk.isFatalTelegramErrorMessage(err)

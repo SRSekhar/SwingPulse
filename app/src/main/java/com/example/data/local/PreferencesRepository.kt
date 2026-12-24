@@ -31,8 +31,8 @@ data class AppPreferences(
     val autonomousBackgroundSync: Boolean = false,
     val analyzeAttachments: Boolean = true,
     val wifiOnlySync: Boolean = true,
-    val autoGenerateSignals: Boolean = false,
-    val autoGenerateFnoSignals: Boolean = false,
+    val autoGenerateSignals: Boolean = true,
+    val autoGenerateFnoSignals: Boolean = true,
     val signalRetentionCap: Int = 200, // 0 = unlimited
     val lastAutonomousSyncLabel: String = "Idle",
     val trackingStartedAtMillis: Long = 0L, // stamped on first logged live signal; never moved forward
@@ -63,8 +63,8 @@ class PreferencesRepository(private val context: Context) {
         val AUTONOMOUS_BG_SYNC = booleanPreferencesKey("autonomous_bg_sync_v1")
         val ANALYZE_ATTACHMENTS = booleanPreferencesKey("analyze_attachments_v1")
         val WIFI_ONLY_SYNC = booleanPreferencesKey("wifi_only_sync_v1")
-        val AUTO_GEN_SIGNALS = booleanPreferencesKey("auto_gen_signals_v1")
-        val AUTO_GEN_FNO_SIGNALS = booleanPreferencesKey("auto_gen_fno_signals_v1")
+        val AUTO_GEN_SIGNALS = booleanPreferencesKey("auto_gen_signals_v2")
+        val AUTO_GEN_FNO_SIGNALS = booleanPreferencesKey("auto_gen_fno_signals_v2")
         val SIGNAL_RETENTION_CAP = intPreferencesKey("signal_retention_cap_v1")
         val LAST_AUTO_SYNC_LABEL = stringPreferencesKey("last_auto_sync_label_v1")
         val TRACKING_STARTED_AT = longPreferencesKey("live_tracking_started_at_v1")
@@ -99,8 +99,8 @@ class PreferencesRepository(private val context: Context) {
             autonomousBackgroundSync = p[Keys.AUTONOMOUS_BG_SYNC] ?: false,
             analyzeAttachments = p[Keys.ANALYZE_ATTACHMENTS] ?: true,
             wifiOnlySync = p[Keys.WIFI_ONLY_SYNC] ?: true,
-            autoGenerateSignals = p[Keys.AUTO_GEN_SIGNALS] ?: false,
-            autoGenerateFnoSignals = p[Keys.AUTO_GEN_FNO_SIGNALS] ?: false,
+            autoGenerateSignals = p[Keys.AUTO_GEN_SIGNALS] ?: true,
+            autoGenerateFnoSignals = p[Keys.AUTO_GEN_FNO_SIGNALS] ?: true,
             signalRetentionCap = p[Keys.SIGNAL_RETENTION_CAP] ?: 200,
             lastAutonomousSyncLabel = p[Keys.LAST_AUTO_SYNC_LABEL] ?: "Idle",
             trackingStartedAtMillis = p[Keys.TRACKING_STARTED_AT] ?: 0L,

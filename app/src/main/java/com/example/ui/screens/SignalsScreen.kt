@@ -185,6 +185,7 @@ fun SignalsScreen(
         if (uri != null) onAnalyzeFileUri(uri)
     }
 
+    var workspace by rememberSaveable { mutableStateOf("NSE") }
     var dateScope by rememberSaveable { mutableStateOf("TODAY") }
     var filterMode by remember { mutableStateOf("ALL") }
     var botPanelExpanded by rememberSaveable { mutableStateOf(false) }
@@ -192,18 +193,27 @@ fun SignalsScreen(
     var showPasteSheet by remember { mutableStateOf(false) }
     var showCloudNote by remember { mutableStateOf(false) }
 
+    val isNseGenerated: (TelegramSignalEntity) -> Boolean = {
+        it.sourceChat.startsWith(APP_SIGNAL_PREFIX) || it.sourceChat.startsWith(FNO_SIGNAL_PREFIX)
+    }
+    val nseSignals = remember(signals) { signals.filter(isNseGenerated) }
+    val telegramSignals = remember(signals) { signals.filterNot(isNseGenerated) }
+    val workspaceSignals = remember(nseSignals, telegramSignals, workspace) {
+        if (workspace == "NSE") nseSignals else telegramSignals
+    }
+
     val nowMillis = remember(signals) { System.currentTimeMillis() }
-    val todaySignals = remember(signals, nowMillis) {
-        signals.filter { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
+    val todaySignals = remember(workspaceSignals, nowMillis) {
+        workspaceSignals.filter { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
     }
-    val pastSignals = remember(signals, nowMillis) {
-        signals.filterNot { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
+    val pastSignals = remember(workspaceSignals, nowMillis) {
+        workspaceSignals.filterNot { SignalDeduper.isSignalFromToday(it.receivedAtMillis, nowMillis) }
     }
-    val scopedSignals = remember(signals, todaySignals, pastSignals, dateScope) {
+    val scopedSignals = remember(workspaceSignals, todaySignals, pastSignals, dateScope) {
         when (dateScope) {
             "TODAY" -> todaySignals
             "PAST" -> pastSignals
-            else -> signals
+            else -> workspaceSignals
         }
     }
 
@@ -213,18 +223,18 @@ fun SignalsScreen(
             "CAUTION" -> scopedSignals.filter { it.verdict == AuditVerdict.CAUTION.name }
             "REJECT" -> scopedSignals.filter { it.verdict == AuditVerdict.REJECT.name }
             "UNREAD" -> scopedSignals.filter { !it.isRead }
-            "APP GEN" -> scopedSignals.filter {
-                it.sourceChat.startsWith(APP_SIGNAL_PREFIX) || it.sourceChat.startsWith(FNO_SIGNAL_PREFIX)
-            }
-            "F&O" -> scopedSignals.filter {
+            "OPTIONS" -> scopedSignals.filter {
                 it.sourceChat.startsWith(FNO_SIGNAL_PREFIX) || it.timeframe.startsWith("F&O")
             }
-            "TELEGRAM" -> scopedSignals.filterNot {
-                it.sourceChat.startsWith(APP_SIGNAL_PREFIX) || it.sourceChat.startsWith(FNO_SIGNAL_PREFIX)
+            "STOCKS" -> scopedSignals.filter {
+                it.sourceChat.startsWith(APP_SIGNAL_PREFIX)
             }
             else -> scopedSignals
         }
     }
+
+    val nseUnread = remember(nseSignals) { nseSignals.count { !it.isRead } }
+    val tgUnread = remember(telegramSignals) { telegramSignals.count { !it.isRead } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("signals_list"),
@@ -239,17 +249,88 @@ fun SignalsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Telegram Signal Auditor", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-                    Text("Auto-parse • AI audit • Risk sizing • Alerts", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        if (workspace == "NSE") "NSE Signals Desk" else "Telegram Auditor",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        if (workspace == "NSE") "Live NSE stocks • APEX Options Edge (OPI)"
+                        else "External channels • AI audit • Risk sizing",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
                 Row {
-                    if (signals.any { !it.isRead }) {
+                    if (workspaceSignals.any { !it.isRead }) {
                         IconButton(onClick = onMarkAllRead, modifier = Modifier.testTag("mark_all_read_button")) {
                             Icon(Icons.Rounded.DoneAll, "Mark all read", tint = CyanSecondary)
                         }
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("telegram_settings_shortcut")) {
                         Icon(Icons.Rounded.Settings, "Telegram Settings", tint = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Dedicated 2-Way Source Separation: NSE Desk vs Telegram
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SurfaceCard,
+                border = BorderStroke(1.dp, BorderHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val tabs = listOf(
+                        Triple("NSE", "NSE Desk (${nseSignals.size})", nseUnread),
+                        Triple("TELEGRAM", "Telegram (${telegramSignals.size})", tgUnread)
+                    )
+                    tabs.forEach { (key, label, unreadCount) ->
+                        val selected = workspace == key
+                        val accent = if (key == "NSE") EmeraldBright else CyanSecondary
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent,
+                            border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.5f)) else null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable {
+                                    workspace = key
+                                    filterMode = "ALL"
+                                }
+                                .testTag("signals_workspace_${key.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) accent else TextSecondary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (unreadCount > 0) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -319,8 +400,8 @@ fun SignalsScreen(
             }
         }
 
-        // Compact Telegram Connection Status Card (tap header for auto-poll & details)
-        item {
+        // Compact Telegram Connection Status Card (shown only in Telegram workspace)
+        if (workspace == "TELEGRAM") item {
             val statusColor = when (telegramStatus) {
                 is TelegramStatus.Connected -> EmeraldPrimary
                 is TelegramStatus.Connecting -> CyanSecondary
@@ -475,8 +556,8 @@ fun SignalsScreen(
             }
         }
 
-        // Compact Autonomous 4-Agent Desk Card (tap header for toggles & agents)
-        item {
+        // Compact Autonomous 4-Agent Desk Card (shown only in NSE Desk workspace)
+        if (workspace == "NSE") item {
             val enabledSummary = remember(preferences) {
                 buildList {
                     if (preferences.autonomousBackgroundSync) add("BG")
@@ -514,18 +595,24 @@ fun SignalsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text("4-Agent Desk", style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1)
+                                val nseAutoOn = preferences.autoGenerateSignals || preferences.autoGenerateFnoSignals
+                                val badgeActive = nseAutoOn || preferences.autonomousBackgroundSync
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = if (preferences.autonomousBackgroundSync) EmeraldDim.copy(alpha = 0.6f) else SurfaceElevated,
+                                    color = if (badgeActive) EmeraldDim.copy(alpha = 0.6f) else SurfaceElevated,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (preferences.autonomousBackgroundSync) EmeraldPrimary.copy(alpha = 0.4f) else BorderHairline
+                                        if (badgeActive) EmeraldPrimary.copy(alpha = 0.4f) else BorderHairline
                                     )
                                 ) {
                                     Text(
-                                        if (preferences.autonomousBackgroundSync) "BG ON" else "MANUAL",
+                                        when {
+                                            nseAutoOn -> "AUTO 1m"
+                                            preferences.autonomousBackgroundSync -> "BG ON"
+                                            else -> "MANUAL"
+                                        },
                                         style = MonoNumberStyle.copy(fontSize = 9.sp),
-                                        color = if (preferences.autonomousBackgroundSync) EmeraldBright else TextMuted,
+                                        color = if (badgeActive) EmeraldBright else TextMuted,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                     )
                                 }
@@ -584,7 +671,7 @@ fun SignalsScreen(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("F&O", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Text("APEX F&O", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
@@ -712,7 +799,7 @@ fun SignalsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Auto-Generate Complete Setups", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                                Text("Adds top stock Entry/SL/TP1/TP2 setups on BG sweep", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                Text("1m live scan (15m BG) • High-conviction PASS only", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                             }
                             Switch(
                                 checked = preferences.autoGenerateSignals,
@@ -729,7 +816,7 @@ fun SignalsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Auto-Generate F&O Plans", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
                                 Text(
-                                    FnoSignalGenerator.sessionStatusLabel(selectedMarket),
+                                    "${FnoSignalGenerator.sessionStatusLabel(selectedMarket)} • APEX PASS only",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (FnoSignalGenerator.isMarketSessionOpen(selectedMarket)) EmeraldBright else AmberCaution
                                 )
@@ -798,7 +885,7 @@ fun SignalsScreen(
             }
         }
 
-        // Date Scope + Filter Chips (defaults to TODAY, hiding past signals until toggled)
+        // Date Scope + Workspace-Specific Filter Chips (defaults to TODAY)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -808,7 +895,7 @@ fun SignalsScreen(
                     listOf(
                         "TODAY" to "Today (${todaySignals.size})",
                         "PAST" to "Past (${pastSignals.size})",
-                        "ALL" to "All (${signals.size})"
+                        "ALL" to "All (${workspaceSignals.size})"
                     ).forEach { (scope, label) ->
                         FilterChip(
                             selected = dateScope == scope,
@@ -829,11 +916,16 @@ fun SignalsScreen(
                         )
                     }
                 }
+                val modeChips = if (workspace == "NSE") {
+                    listOf("ALL", "OPTIONS", "STOCKS", "PASS", "CAUTION", "UNREAD")
+                } else {
+                    listOf("ALL", "PASS", "CAUTION", "REJECT", "UNREAD")
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("ALL", "APP GEN", "F&O", "TELEGRAM", "PASS", "CAUTION", "REJECT", "UNREAD").forEach { mode ->
+                    modeChips.forEach { mode ->
                         FilterChip(
                             selected = filterMode == mode,
                             onClick = { filterMode = mode },
@@ -860,7 +952,7 @@ fun SignalsScreen(
                         ) {
                             Icon(Icons.Rounded.Send, contentDescription = null, tint = TextMuted, modifier = Modifier.size(28.dp))
                             Text(
-                                "No signals yet today",
+                                if (workspace == "NSE") "No NSE signals yet today" else "No Telegram signals yet today",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary
                             )
@@ -881,12 +973,17 @@ fun SignalsScreen(
                     }
                 } else {
                     EmptyStateView(
-                        icon = Icons.Rounded.Send,
-                        title = if (dateScope == "TODAY") "No signals today yet" else "No signals match filter",
-                        subtitle = if (dateScope == "TODAY") {
-                            "Connect your Telegram Bot token, generate setups, or tap 'Paste & Audit' to analyze a signal."
+                        icon = if (workspace == "NSE") Icons.Rounded.AutoAwesome else Icons.Rounded.Send,
+                        title = if (dateScope == "TODAY") {
+                            if (workspace == "NSE") "No NSE setups today yet" else "No Telegram signals today yet"
                         } else {
-                            "Try switching to All dates or clearing the category filter."
+                            "No signals match filter"
+                        },
+                        subtitle = if (dateScope == "TODAY") {
+                            if (workspace == "NSE") "Tap Stocks or APEX F&O above to scan live NSE prices and option chains."
+                            else "Connect your Telegram Bot token or tap 'Paste & Audit' to analyze an external call."
+                        } else {
+                            "Try switching to All dates or clearing the filter."
                         }
                     )
                 }
@@ -1073,6 +1170,24 @@ private fun SignalAuditCard(
                                 }
                             }
                         }
+                    }
+                }
+                val apexBadge = remember(signal.marketAlignment) {
+                    Regex("""OPI [+-]?\d+ • EME \d+\.\d+x • [A-Z+-]+""").find(signal.marketAlignment)?.value
+                }
+                if (apexBadge != null) {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = CyanSecondary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, CyanSecondary.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "APEX • $apexBadge",
+                            style = MonoNumberStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = CyanSecondary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
                     }
                 }
                 if (signal.auditSummary.isNotBlank()) {
